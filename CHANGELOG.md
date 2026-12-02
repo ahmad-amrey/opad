@@ -205,6 +205,9 @@ including a new airflow check for ducts and fittings.
   comes back with the 3D view.
 
 ### Fixed
+- **Extrude to all and to a face work in a design that holds a scan.** With a mesh or a point cloud in the document,
+  an extrusion that runs through the model (to all, to a face or a body, or from a face) and every hole stopped
+  with an error; they now reach past the scan as well.
 - Pictures that AI assistants take of the model (and `opad-cli render`) now draw point clouds, as points in their own
   colours, and can colour them by their height above a plane.
 - **The print check no longer reports sharp edges as thin walls.** Where a pocket comes out of a slanted face, the

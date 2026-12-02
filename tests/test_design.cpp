@@ -21,6 +21,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 
@@ -33,6 +34,7 @@
 #include "opad/design/sketch.hpp"
 #include "opad/design/sketch_geom.hpp"
 #include "opad/diff.hpp"
+#include "opad/drawing_io.hpp"
 #include "opad/merge.hpp"
 #include "opad/geometry.hpp"
 #include "opad/mass.hpp"
@@ -1911,6 +1913,63 @@ TEST(extrude_to_all_ends_at_the_last_body_in_the_way) {
   const double w = total_volume(doc);
   feature_cmd(doc, "extrude", {{"profiles", above}, {"extent", "all"}, {"operation", "cut"}, {"flip", true}});
   CHECK_NEAR(total_volume(doc), w - 9 * 10 - 9 * 5, 1e-4);
+}
+
+// A scan (a mesh body) and a point cloud in the document: an extent that measures the scene (to all, to face) used to ask
+// node_shape for every body, which refuses meshes and clouds, so the extrusion failed. They count for the reach (a tilted
+// plane beyond the solids but within the scan is reached) and stay out of the bodies to all goes through.
+TEST(extrude_extents_reach_through_meshes_and_point_clouds) {
+  const auto dir = std::filesystem::temp_directory_path() / ("opad-design-reach-" + new_uuid());
+  std::filesystem::create_directories(dir);
+  Document doc = Document::create();
+  const std::string box = feature_cmd(doc, "box", {{"length", "20 mm"}, {"width", "20 mm"}, {"height", "10 mm"}})["body_ids"][0];  // z 0..10
+  {
+    // A closed box mesh x 40..60, y 0..20, z 200..220, as a binary STL.
+    const double x0 = 40, y0 = 0, z0 = 200, x1 = 60, y1 = 20, z1 = 220;
+    const double c[8][3] = {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}};
+    const int tri[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+    std::string s(80, '\0');
+    auto put = [&](auto v) { s.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
+    put(uint32_t(12));
+    for (const auto& t : tri) {
+      for (int k = 0; k < 3; ++k) put(0.0f);
+      for (int v : t)
+        for (int k = 0; k < 3; ++k) put(float(c[v][k]));
+      put(uint16_t(0));
+    }
+    std::ofstream(dir / "scan.stl", std::ios::binary).write(s.data(), std::streamsize(s.size()));
+    // A small cloud beside the box.
+    std::ofstream(dir / "cloud.ply") << "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+                                        "-40 0 0\n-40 5 0\n-35 0 3\n-35 5 6\n";
+  }
+  ImportOptions o;
+  o.viewer = false;
+  import_file(doc, dir / "scan.stl", o);
+  import_file(doc, dir / "cloud.ply", o);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  {
+    const Scene s = resolve(doc);
+    int meshes = 0, clouds = 0;
+    for (const auto& id : s.all_bodies()) {
+      meshes += s.node(id)->representation == "mesh";
+      clouds += s.node(id)->representation == "points";
+    }
+    CHECK_EQ(meshes, 1);
+    CHECK_EQ(clouds, 1);
+  }
+  // To all from below the box: through the box alone (the scan above is not modelled on), ending at its top.
+  const json below = square_profile(doc, -5);
+  const Plan p = plan_ops(doc, {make_feature_op("extrude", "All", {{"profiles", below}, {"extent", "all"}, {"operation", "cut"}})});
+  CHECK_EQ(p.tools.size(), 1u);
+  CHECK_NEAR(top_of(*p.tools.at(0).shape), 10, 1e-4);
+  feature_cmd(doc, "extrude", {{"profiles", below}, {"extent", "all"}, {"operation", "cut"}});
+  CHECK_NEAR(volume_of_node(doc, resolve(doc), box), 4000 - 1000, 1e-4);
+  // To a tilted plane about z 150: past twice the solids' size, inside the scan's. The new body ends on the plane.
+  const json beside = square_profile(doc, 0, -30, -5, 10);  // x -30..-20, y -5..5
+  const json made = feature_cmd(doc, "extrude", {{"profiles", beside}, {"extent", "to_face"}, {"extent_face", json::array({json{{"origin", {0, 0, 150}}, {"normal", {0.1, 0, 1}}}})}, {"operation", "new"}});
+  const std::string body = made["body_ids"][0];
+  CHECK_NEAR(top_of(node_world_shape(doc, resolve(doc), body)), 153, 1e-3);  // at x = -30: 150 + 0.1 * 30
 }
 
 // To face as Fusion's To object: a curved face, extended past its edges unless Extend is off; an offset past or short of the

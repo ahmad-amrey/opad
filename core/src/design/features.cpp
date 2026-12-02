@@ -873,11 +873,22 @@ TopoDS_Face big_plane_face(const Frame& f, double half) {
   return BRepBuilderAPI_MakeFace(frame_plane(f), -half, half, -half, half).Face();
 }
 
+// How far an extent may have to run: twice the diagonal of everything in the scene. Meshes and point clouds count (an
+// extrude "to all" reaches through a scan too), measured on their nodes: node_shape refuses them, and a mesh face has no
+// surface for box_of to bound.
 double scene_reach(const Ctx& ctx, const TopoDS_Shape& extra) {
   Bnd_Box box = box_of(extra);
   for (const auto& id : ctx.scene.all_bodies()) {
     const Node* n = ctx.scene.node(id);
-    if (n && (!n->body_missing || ctx.fresh.count(n->body_key))) box.Add(box_of(ctx.node_shape(id)));
+    if (!n || (n->body_missing && !ctx.fresh.count(n->body_key))) continue;
+    if (n->representation == "points" || ctx.is_mesh(id)) {
+      TopoDS_Shape shape = ctx.key_shape(n->body_key);
+      const gp_Trsf t = ctx.node_trsf(id);
+      if (t.Form() != gp_Identity) shape = shape.Moved(TopLoc_Location(t));
+      BRepBndLib::Add(shape, box, Standard_True);
+    } else {
+      box.Add(box_of(ctx.node_shape(id)));
+    }
   }
   if (box.IsVoid()) return 1000.0;
   return std::sqrt(box.SquareExtent()) * 2.0 + 10.0;
