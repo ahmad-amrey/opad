@@ -691,13 +691,16 @@ QString SketchEditor::option(const QString& key, const QString& fallback) const 
   return it != m_options.cend() ? *it : units::presetText(fallback);
 }
 
-QString SketchEditor::dimensionText(const SkConstraint& c) const {
+QString SketchEditor::dimensionName(const SkConstraint& c) { return QStringLiteral("d%1").arg(c.id); }  // sketch_parameters' name
+
+bool SketchEditor::expressionDriven(const SkConstraint& c) { return !c.reference && !c.expr.empty() && !plainValue(QString::fromStdString(c.expr)); }
+
+QString SketchEditor::dimensionText(const SkConstraint& c, bool fx) const {
   // An offset's sign only says which side the kernel went: its label shows the distance.
   QString value = c.type == CT::Angle ? units::compact(units::Kind::Angle, c.value * 180.0 / M_PI) : units::compact(units::Kind::Length, c.type == CT::Offset ? std::fabs(c.value) : c.value);
   if (c.type == CT::Radius || c.type == CT::MajorRadius || c.type == CT::MinorRadius) value = "R" + value;
   if (c.type == CT::Diameter) value = QString::fromUtf8("Ø") + value;
-  const bool plain = plainValue(QString::fromStdString(c.expr));
-  if (!c.expr.empty() && !plain) value = QStringLiteral("fx: ") + value;
+  if (fx && expressionDriven(c)) value = QStringLiteral("fx: ") + value;
   if (c.reference) value = "(" + value + ")";
   return value;
 }
@@ -878,14 +881,16 @@ void SketchEditor::editDimension(int id, bool fresh) {
     m_dimEdit->setAttribute(Qt::WA_NativeWindow);  // over the OCCT window, like the drag handles' value box
     m_dimEdit->setAutoFillBackground(true);
     m_dimEdit->setAlignment(Qt::AlignCenter);
-    m_dimEdit->setToolTip(tr("Type a value or an expression · Enter applies · Esc keeps the measured value"));
-    connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; });
+    m_dimEdit->setToolTip(tr("Type a value or an expression · click another dimension to use its name · Enter applies · Esc keeps the measured value"));
+    connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; fitDimensionBox(); });
     connect(m_dimEdit, &QLineEdit::returnPressed, this, [this] { m_options["expression"] = m_dimEdit->text(); commitDimensionEdit(); });
   }
   if (m_tool != "dimension") setTool("dimension");
 
   m_dimEditing = id;
   m_dimFresh = fresh;
+  m_dimSelStart = -1;  // the box selects its whole text below
+  m_dimSelLength = 0;
   const QString shown = !c->expr.empty() ? QString::fromStdString(c->expr) : c->type == CT::Angle ? units::editable(units::Kind::Angle, c->value * 180 / M_PI) : units::editable(units::Kind::Length, c->type == CT::Offset ? std::fabs(c->value) : c->value);
   m_dimEdit->setText(shown);
   m_dimShown = shown;
@@ -899,18 +904,44 @@ void SketchEditor::editDimension(int id, bool fresh) {
   m_dimEdit->setStyleSheet(QString("#sketchDimensionValue { background: %1; color: %2; border: 1px solid %3; border-radius: 4px; padding: 1px 6px; selection-background-color: %4; }")
                                .arg(theme::css(t.bg2), theme::css(t.fg), theme::css(t.sel), theme::css(t.selbg)));
   m_dimEdit->setFont(theme::ui(13));
-  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(shown + "    ") + 16, 90, 260));
+  fitDimensionBox();
+  m_dimEdit->show();
+  m_dimEdit->raise();
+  m_dimEdit->setFocus();
+  m_dimEdit->selectAll();
+  rebuild();
+}
+
+void SketchEditor::fitDimensionBox() {
+  const SkConstraint* c = m_dimEdit ? m_sk.constraint(m_dimEditing) : nullptr;
+  if (!c) return;
+  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(m_dimEdit->text() + "    ") + 16, 90, 260));
   m_dimEdit->adjustSize();
   double lu, lv;
   labelPosition(*c, lu, lv);
   const QPoint at = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
   m_dimEdit->move(std::clamp(at.x() - m_dimEdit->width() / 2, 0, std::max(0, m_viewport->width() - m_dimEdit->width())),
                   std::clamp(at.y() - m_dimEdit->height() / 2, 0, std::max(0, m_viewport->height() - m_dimEdit->height())));
-  m_dimEdit->show();
-  m_dimEdit->raise();
-  m_dimEdit->setFocus();
-  m_dimEdit->selectAll();
-  rebuild();
+}
+
+bool SketchEditor::dimensionBoxOpen() const {
+  return m_dimEdit && m_dimEdit->isVisible() && m_dimEditing && std::any_of(m_sk.constraints.begin(), m_sk.constraints.end(), [this](const SkConstraint& c) { return c.id == m_dimEditing; });
+}
+
+void SketchEditor::insertDimensionName(int id) {
+  const SkConstraint* other = m_sk.constraint(id);
+  if (!dimensionBoxOpen() || !other || !other->is_dimension()) return;
+  m_dimEdit->setFocus();  // the press went to the view: the caret stays where it was
+  if (id == m_dimEditing) return;  // its own label is under the box
+  if (other->reference) return emit refused(tr("%1 is a reference dimension: it only measures, so it cannot drive another").arg(dimensionName(*other)));
+  const int size = int(m_dimEdit->text().size());
+  if (m_dimSelStart >= 0 && m_dimSelLength > 0 && m_dimSelStart + m_dimSelLength <= size) m_dimEdit->setSelection(m_dimSelStart, m_dimSelLength);
+  else m_dimEdit->setCursorPosition(std::clamp(m_dimCaret, 0, size));
+  m_dimEdit->insert(dimensionName(*other));  // over the selection: the measured value, selected as the box opened, is replaced
+  m_options["expression"] = m_dimEdit->text();
+  fitDimensionBox();
+  emit status(tr("%1 inserted · Enter applies").arg(dimensionName(*other)));
+  emit workflowChanged();
 }
 
 void SketchEditor::commitDimensionEdit() {
@@ -1524,6 +1555,13 @@ std::vector<int> SketchEditor::offsetSideKey() {
 }
 
 bool SketchEditor::eventFilter(QObject* o, QEvent* e) {
+  // The value box loses the keyboard to the view as a dimension is clicked, and QLineEdit then drops its selection: what
+  // was selected (the measured value, as the box opened) or where the caret stood is kept for the name to go there.
+  if (m_dimEdit && o == m_dimEdit && e->type() == QEvent::FocusOut) {
+    m_dimSelStart = m_dimEdit->hasSelectedText() ? m_dimEdit->selectionStart() : -1;
+    m_dimSelLength = m_dimEdit->hasSelectedText() ? int(m_dimEdit->selectedText().size()) : 0;
+    m_dimCaret = m_dimEdit->cursorPosition();
+  }
   // Shift locks the pointer onto a guide (UI-19): its press and release wherever the view's keys go (seen as often as the
   // event travels up, hence the state); any other key while it is down, a value box's too, makes it no tap.
   if(m_active && (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease)) {

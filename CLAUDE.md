@@ -378,6 +378,12 @@ do not go back to copying `op.data`, imports are huge). `SceneBuilder` is the on
   or a dimension's value hovered (`Hit::Dimension`): `hoverTip` puts `constraintTip` in the status bar's hover text at once
   and a QToolTip after 500 ms, also in Trim/Extend/Split (`tipTarget`: their clicks take the curve, `constraintAt` names the
   badge). Bench `sketch-measure`.
+- Dimension value box (`m_dimEdit`, placed or double-clicked): while it is open (`dimensionBoxOpen`) every other dimension
+  draws its name (`d<id>`, sketch_parameters' name) after its value in the candidate colour, and a press on one (value or
+  name, `constraintAt`) inserts the name at the caret (`insertDimensionName`: the selection QLineEdit drops on focus-out is
+  kept by the event filter; a reference dimension is refused) instead of applying the box. An expression-driven label
+  (`expressionDriven`) draws a small "fx" before its value; both are `Txt::dx` texts (pixels off the label, transform
+  persistence). Bench sketch-dimnames.
 - Double-click on a curve in Select selects the chain connected to it through shared ends (`connected_entities`;
   Shift/Ctrl adds it: the view passes the modifiers to `sketchDoubleClick`); on a point it edits spline weights, on a
   dimension's value (an offset's distance too) it opens the value box, as before. Offset of an open chain goes to one side

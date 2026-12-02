@@ -63,6 +63,10 @@ CASES = [
     # A double-click selects the connected chain (Shift adds), a dimension's value still opens on a double-click; the
     # Dimension tool draws the whole dimension while it is placed and typed (SketchChainDimBench.cpp).
     ("sketch-chaindim", "empty", {"OPAD_BENCH_SKETCH_CHAINDIM": "{prefix}"}),
+    # While a dimension's value box is open the other dimensions show their names; a click on one puts its name at the caret
+    # (also in the box of a dimension just placed), Enter keeps the expression, its label then carries a small fx, and it
+    # follows the dimension it names (SketchDimNamesBench.cpp).
+    ("sketch-dimnames", "empty", {"OPAD_BENCH_SKETCH_DIMNAMES": "{prefix}"}),
     # Sketch fillet on a drawing-like profile (SketchFilletBench.cpp): an upright line with its dimension meeting a long arc,
     # a construction line ending there, rounded by a click; two ends only held together: the click says why, in a toast too.
     ("sketch-fillet", "empty", {"OPAD_BENCH_SKETCH_FILLET": "{prefix}"}),

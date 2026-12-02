@@ -470,5 +470,8 @@
  "Sketch fillet: a spline ends here; fillets join lines and arcs": "تدوير زاوية الرسم: ينتهي هنا منحنى حر؛ والتقويس يصل بين الخطوط والأقواس",
  "Sketch fillet: the two curves meet tangent here, so there is no corner to round": "تدوير زاوية الرسم: يلتقي المنحنيان هنا متماسين، فلا زاوية لتدويرها",
  "Sketch fillet: a %1 fillet does not fit this corner; %2 at most fits": "تدوير زاوية الرسم: لا يتسع هذا الركن لتقويس %1؛ يتسع %2 على الأكثر",
- "Sketch fillet: no fillet fits this corner; the curves are too short": "تدوير زاوية الرسم: لا يتسع هذا الركن لأي تقويس؛ المنحنيات أقصر من اللازم"
+ "Sketch fillet: no fillet fits this corner; the curves are too short": "تدوير زاوية الرسم: لا يتسع هذا الركن لأي تقويس؛ المنحنيات أقصر من اللازم",
+ "Type a value or an expression · click another dimension to use its name · Enter applies · Esc keeps the measured value": "اكتب قيمة أو تعبيرًا · انقر بُعدًا آخر لاستخدام اسمه · Enter يطبّق · Esc يُبقي القيمة المقاسة",
+ "%1 is a reference dimension: it only measures, so it cannot drive another": "%1 بُعد مرجعي: يقيس فقط، فلا يمكنه أن يتحكم في بُعد آخر",
+ "%1 inserted · Enter applies": "أُدرج %1 · Enter يطبّق"
 }
