@@ -92,6 +92,10 @@ CASES = [
     # picked; Ctrl held shows the box as it is with the picked edge selected, the prompt and the panel's hint say so; a
     # Ctrl+click adds an edge (its preview waits), the release brings the preview of both back; a Ctrl+click takes one back.
     ("preview-peek", handle_parts, {"OPAD_BENCH_PREVIEWPEEK": "{prefix}"}),
+    # Fillet and Chamfer take a face for its edges: the top face clicked in Fillet's edge input rounds its four edges; the
+    # preview draws the box in its own colour with only the four round faces tinted, follows a bigger radius, never moves the
+    # camera; Enter commits it with the face as input; Chamfer takes a face selected before it as its first pick.
+    ("face-fillet", handle_parts, {"OPAD_BENCH_FACEFILLET": "{prefix}"}),
     # New sketch on the box's top face starts its origin at the face's own (lower-left) corner, the origin set there is the
     # sketch's in the editor and once committed, and New sketch on that sketch's plane starts at that sketch's origin.
     ("sketch-origin", "box", {"OPAD_BENCH_SKETCH_ORIGIN": "1"}),

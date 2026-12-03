@@ -83,6 +83,9 @@ json input_schema(const design::InputSpec& in) {
   else if(in.planes){  // To face: a face, a vertex or sketch point (the plane through it parallel to the profile), or a plane
     out=array({{"anyOf",{ref(),plane(),object({{"sketch",type("string")},{"point",type("integer")}},{"sketch","point"})}}},in.min_count,in.max_count);
     out["description"]="A face (\"<body>/face/N\"; curved too), a vertex (\"<body>/vertex/N\") or a sketch point {sketch, point} (the plane through it parallel to the profile), or a plane: {base}, {feature} (a construction plane), {face} or {origin, normal}.";}
+  else if(in.faces){  // fillet and chamfer: a face stands for its sharp edges
+    out=array(ref(),in.min_count,in.max_count);
+    out["description"]="Edges (\"<body>/edge/N\") or faces (\"<body>/face/N\"): a face stands for all of its sharp edges (not seams, nor edges where it meets its neighbour tangentially); an edge given twice or shared by two faces counts once.";}
   else out=array(ref(),in.min_count,in.max_count);
   out["title"]=in.label;
   if(!in.def.is_null())out["default"]=in.def;

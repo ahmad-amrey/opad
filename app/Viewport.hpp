@@ -176,12 +176,15 @@ class Viewport : public QWidget, protected AIS_ViewController {
   void setExtensionTracking(bool on);
   void setOrthographic(bool ortho);
   bool isOrthographic() const;
-  // roundFaces (with Edge, for an axis input, TODO 11 P3): cylindrical, conical and toroidal faces are picked too, beside the
-  // edges, for the axis through them; other faces are not.
-  void setSelectionFilter(SelFilter f, bool roundFaces = false);
+  // Faces picked beside the edges under the Edge filter: Round (an axis input: cylindrical, conical and toroidal
+  // faces, for the axis through them; other faces are not) or All (fillet and chamfer: a face stands for its edges).
+  enum class EdgeFaces { None, Round, All };
+  void setSelectionFilter(SelFilter f, EdgeFaces faces = EdgeFaces::None);
+  void setSelectionFilter(SelFilter f, bool roundFaces) { setSelectionFilter(f, roundFaces ? EdgeFaces::Round : EdgeFaces::None); }
   SelFilter selectionFilter() const { return m_filter; }
   bool filterSwitching() const { return m_filterJob; }  // a filter's pick targets being built (filterApplied follows); its cleared selection may arrive meanwhile
-  bool roundFacesPickable() const { return m_roundFaces; }
+  bool roundFacesPickable() const { return m_edgeFaces != EdgeFaces::None; }  // some faces are picked beside the edges
+  EdgeFaces edgeFaces() const { return m_edgeFaces; }
 
   // Fit, Home and the standard views move the camera at once, or (animate, the commands) in a short animation on screen.
   void fitAll(bool animate = false);
@@ -290,6 +293,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // OPAD_BENCH_CAVITYZOOM (ViewportZoomBench.cpp): wheel zoom at a face deep in an open box, in perspective and orthographic:
   // every notch gets closer, the face under the pointer stays there, unclipped and pickable, and perspective reaches inside
   bool benchCavityZoom(const QString& prefix);
+  bool benchOrbitPole();  // OPAD_BENCH_ORBITPOLE (ViewportOrbitPoleBench.cpp)
   // OPAD_BENCH_TRANSPARENCY (ViewportViewBench.cpp): two translucent boxes overlap in the same colour whichever is
   // displayed last, in the rasterised qualities (UI-39)
   bool benchTransparency(const QString& prefix);
@@ -648,9 +652,11 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // nodes they change; `hidden` nodes are not drawn at all (consumed tools, removed bodies).
   void setPreviewBodies(const std::vector<std::pair<std::string, TopoDS_Shape>>& shapes, const std::vector<std::string>& hidden);
   // The same, with arrays built on the worker (BodyPrs::build): displaying them walks no triangulation here.
-  // `tint`: the operation's colour (Theme's preview roles; invalid: the selection colour), a changed body's own colour mixed
-  // in; `transparency` (negative: the default); `xray`: drawn in the Topmost layer, through the bodies in front of it (a
-  // cut's tool, the volume it removes).
+  // `tint`: the operation's colour (Theme's preview roles; invalid: the selection colour); `transparency` (negative: the
+  // default); `xray`: drawn in the Topmost layer, through the bodies in front of it (a cut's tool, the volume it removes).
+  // A body that exists already (`node` drawn in the view) is drawn in its own look (colour, opacity, edges as the style
+  // has them) and only `marks` (the faces the feature added: opad::new_surface_faces, meshed with the body, arrays
+  // `marksPrs`) in the tint; a new body is drawn whole in the tint.
   struct PreviewPart {
     std::string node;
     TopoDS_Shape shape;
@@ -658,10 +664,14 @@ class Viewport : public QWidget, protected AIS_ViewController {
     QColor tint = QColor();
     double transparency = -1;
     bool xray = false;
+    TopoDS_Shape marks;
+    std::shared_ptr<const BodyPrs> marksPrs;
   };
   void setPreviewBodies(const std::vector<PreviewPart>& parts, const std::vector<std::string>& hidden);
   // Benches: the colour each preview body is drawn in and whether it is drawn through the model, in the parts' order.
   std::vector<std::pair<QColor, bool>> previewLooks() const { return m_previewLooks; }
+  // Benches: the tinted faces drawn over existing bodies' previews (face count and colour each).
+  std::vector<std::pair<int, QColor>> previewMarks() const { return m_previewMarkLooks; }
   // Other arrays to draw for the preview bodies, in the parts' order (nullptr: their own): a handle drag's live
   // stretch while the exact preview is computed.
   void setPreviewDisplay(const std::vector<std::shared_ptr<const BodyPrs>>& arrays);
@@ -898,6 +908,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // (never the grid, gizmos, overlays or annotations); the default grid square when there is nothing (void if !fallback).
   Bnd_Box fitBounds(bool fallback = true) const;
   void applySelectionFilter(SelFilter f);  // setSelectionFilter's work, also for the filter already set (re-activates)
+  static void tiltOffPole(const Handle(Graphic3d_Camera)& camera);  // an orbit starting straight down or up keeps its heading
   // 2D mode and sketches: the grid follows the view (its plane, the visible area, a spacing for the zoom), so it never ends.
   void updateInfiniteGrid(bool force);
   gp_Pnt drawingOrbitPoint(const QPointF* cursor=nullptr,bool* found=nullptr);
@@ -1174,7 +1185,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   NavPreset m_preset = NavPreset::Fusion;
   Style m_style = Style::ShadedEdges;
   SelFilter m_filter = SelFilter::Body;
-  bool m_roundFaces = false;  // setSelectionFilter(Edge, true): round faces picked beside the edges
+  EdgeFaces m_edgeFaces = EdgeFaces::None;  // setSelectionFilter(Edge, Round | All): faces picked beside the edges
   bool m_gridSnap=false;
   double m_gridStep=10;
   // view/gridSpacing (0 = automatic) and view/gridExtent, read once and when the grid settings change (configureGrid):
@@ -1343,6 +1354,8 @@ class Viewport : public QWidget, protected AIS_ViewController {
   void showOriginal(const std::string& node);  // as it is: displayed and pickable again
   void showPreviewPart(const Handle(AIS_Shape)& ais, int mode);  // displayed, or kept back while peeking
   std::vector<std::pair<QColor, bool>> m_previewLooks;  // previewLooks
+  std::vector<Handle(AIS_Shape)> m_previewMarks;        // an existing body's added faces, tinted over its preview
+  std::vector<std::pair<int, QColor>> m_previewMarkLooks;  // previewMarks
   std::vector<std::pair<std::string, Handle(AIS_Shape)>> m_compareParts;  // ViewportCompare.cpp
   std::vector<char> m_compareViews;                                       // each part's `view`
   std::vector<Handle(AIS_InteractiveObject)> m_compareNav;                // the parts' navigation stand-ins (m_navExtras)

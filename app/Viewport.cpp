@@ -142,6 +142,18 @@ Quantity_Color occ(const QColor& c) { return Quantity_Color(c.redF(), c.greenF()
 
 }  // namespace
 
+// The orbit is a Z-up turntable: looking straight down or up it has no heading, and OCCT takes the camera's Up from +Z
+// projected onto the screen. Tilting the view a hair towards the side the screen's top should face keeps the heading: from
+// above (looking down, Z < 0) towards +Up, from below (looking up, Z > 0) towards -Up; towards +Up from below the
+// turntable's Up came out reversed and the view spun half a turn at the first pixel of the drag.
+void Viewport::tiltOffPole(const Handle(Graphic3d_Camera)& camera) {
+  const gp_Dir direction = camera->Direction();
+  if (std::abs(direction.Z()) <= 1 - 1e-8) return;
+  const gp_Dir up = camera->Up();
+  const double k = direction.Z() < 0 ? 1e-4 : -1e-4;
+  camera->SetDirection(gp_Dir(direction.X() + up.X() * k, direction.Y() + up.Y() * k, direction.Z()));
+}
+
 Viewport::Viewport(AppDocument* doc, QWidget* parent)
     : QWidget(parent), m_doc(doc), m_tokens(theme::current()), m_alive(std::make_shared<std::atomic<bool>>(true)) {
   setAttribute(Qt::WA_PaintOnScreen);
@@ -363,11 +375,12 @@ void Viewport::initViewer() {
   m_ctx->SetPixelTolerance(4);
   m_ctx->AddFilter(new OwnerFilter([this](const Handle(SelectMgr_EntityOwner)& owner) {
     if(!Handle(CircleOwner)::DownCast(owner).IsNull()) return m_ctrlCenterPick;
-    // An axis input picks round faces beside the edges (setSelectionFilter(Edge, true)): a face with an axis, never a flat
-    // one (its "axis" is wherever its plane happens to start) nor a mesh's.
-    if(m_roundFaces && m_filter==SelFilter::Edge)
+    // An axis input picks round faces beside the edges (setSelectionFilter(Edge, Round)): a face with an axis, never a flat
+    // one (its "axis" is wherever its plane happens to start) nor a mesh's. Fillet and chamfer take any face (All).
+    if(m_edgeFaces!=EdgeFaces::None && m_filter==SelFilter::Edge)
       if(const auto sub=Handle(SubShapeOwner)::DownCast(owner);!sub.IsNull() && sub->kind()==opad::Ref::Kind::Face) {
         if(!sub->HasShape() || sub->Shape().ShapeType()!=TopAbs_FACE) return false;
+        if(m_edgeFaces==EdgeFaces::All) return true;
         const auto type=BRepAdaptor_Surface(TopoDS::Face(sub->Shape()),Standard_False).GetType();
         return type==GeomAbs_Cylinder || type==GeomAbs_Cone || type==GeomAbs_Torus;
       }
@@ -987,7 +1000,7 @@ void Viewport::activateSelection(const Handle(AIS_Shape)& ais) {
   // An axis input's round faces: the bodies' faces too (the owner filter keeps the round ones). An edge on such a face is
   // nearer the pointer and of a higher priority, so a rim still picks the rim.
   // A mesh has none (the owner filter refuses its triangles): its Face mode would only be tested and refused at every pick.
-  if (m_roundFaces && m_filter == SelFilter::Edge)
+  if (m_edgeFaces != EdgeFaces::None && m_filter == SelFilter::Edge)
     if (const auto node = m_nodeOf.find(ais.get()); node != m_nodeOf.end() && m_items.count(node->second))
       if (const auto body = Handle(BodyShape)::DownCast(ais); body.IsNull() || !body->meshPicked()) m_ctx->Activate(ais, AIS_Shape::SelectionMode(TopAbs_FACE));
 }
@@ -998,15 +1011,15 @@ bool Viewport::drawingLayer(const Handle(AIS_InteractiveObject)& ais) const {
   return n && n->representation == "drawing2d";
 }
 
-void Viewport::setSelectionFilter(SelFilter f, bool roundFaces) {
-  roundFaces = roundFaces && f == SelFilter::Edge;
+void Viewport::setSelectionFilter(SelFilter f, EdgeFaces faces) {
+  if (f != SelFilter::Edge) faces = EdgeFaces::None;
   // The same filter again changes nothing: every body was activated in it as it was displayed (re-activating a big
   // drawing layer's thousands of edges costs OCCT a few hundred ms per layer). Who waits for filterApplied still gets it.
-  if (f == m_filter && roundFaces == m_roundFaces && !m_filterJob && m_initialised) {
+  if (f == m_filter && faces == m_edgeFaces && !m_filterJob && m_initialised) {
     QTimer::singleShot(0, this, [this] { emit filterApplied(); });
     return;
   }
-  m_roundFaces = roundFaces;
+  m_edgeFaces = faces;
   applySelectionFilter(f);
 }
 
@@ -3180,8 +3193,8 @@ void Viewport::mousePressEvent(QMouseEvent* e) {
   if(m_initialised && !m_twoDimensional) {
     const auto gesture=qt_buttons(e->buttons())|qt_flags(e->modifiers());
     if(ChangeMouseGestureMap().IsBound(gesture) && ChangeMouseGestureMap().Find(gesture)==AIS_MouseGesture_RotateOrbit) {
-      const auto camera=m_view->Camera();const auto direction=camera->Direction();
-      if(std::abs(direction.Z())>1-1e-8){const auto up=camera->Up();camera->SetDirection(gp_Dir(direction.X()+up.X()*1e-4,direction.Y()+up.Y()*1e-4,direction.Z()));}
+      const auto camera=m_view->Camera();
+      tiltOffPole(camera);
     }
   }
   if (m_initialised && e->button() == Qt::LeftButton && e->buttons() == Qt::LeftButton && e->modifiers() == Qt::NoModifier && !m_cubeGesture) {
@@ -3520,7 +3533,7 @@ void Viewport::trackpadScroll(const QPointF& position, const QPointF& delta, boo
     m_trackpadCursor = position;
     m_trackpadMode = mode;
     const Aspect_VKeyFlags flags = Aspect_VKeyFlags_META | (orbit ? Aspect_VKeyFlags_SHIFT : 0);
-    if(orbit){const auto camera=m_view->Camera();const auto direction=camera->Direction();if(std::abs(direction.Z())>1-1e-8){const auto up=camera->Up();camera->SetDirection(gp_Dir(direction.X()+up.X()*1e-4,direction.Y()+up.Y()*1e-4,direction.Z()));}}
+    if(orbit)tiltOffPole(m_view->Camera());
     UpdateMouseButtons(devicePos(m_trackpadCursor), Aspect_VKeyMouse_MiddleButton, flags, false);
   }
   m_trackpadAnchor = position;

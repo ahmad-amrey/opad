@@ -2225,7 +2225,7 @@
    "id": "design.fillet",
    "title": "Fillet",
    "summary": "Rounds edges.",
-   "details": "Pick the edges, then drag the arrow on the first edge or type the radius; edges that meet tangentially are rounded together. By rule… in the panel, or Select similar, picks every similar edge at once.",
+   "details": "Pick the edges, or a face to round all its edges, then drag the arrow on the first edge or type the radius; edges that meet tangentially are rounded together. By rule… in the panel, or Select similar, picks every similar edge at once.",
    "keywords": ["round", "radius", "blend edge"],
    "requires": "Open or create a document first."
   },
@@ -2233,7 +2233,7 @@
    "id": "design.chamfer",
    "title": "Chamfer",
    "summary": "Bevels edges.",
-   "details": "Pick the edges, then drag the arrow on the first edge or type the distance, or two distances (Type) for an unequal bevel. Chamfers break sharp edges and ease assembly.",
+   "details": "Pick the edges, or a face to bevel all its edges, then drag the arrow on the first edge or type the distance, or two distances (Type) for an unequal bevel. Chamfers break sharp edges and ease assembly.",
    "keywords": ["bevel", "edge break", "angle edge"],
    "requires": "Open or create a document first."
   },

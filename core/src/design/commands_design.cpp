@@ -108,13 +108,17 @@ json index_reference_warnings(const design::FeatureSpec& spec, const json& input
   for (const auto& in : spec.inputs) {
     if ((in.type != "edges" && in.type != "faces") || !inputs.contains(in.name) || !inputs[in.name].is_array()) continue;
     const std::string kind = in.type == "edges" ? "edge" : "face";
-    size_t indexed = 0;
+    const std::string also = in.faces ? "face" : kind;  // fillet and chamfer take faces in their edge input
+    size_t indexed = 0, others = 0;  // others: faces given by index in an edge input
     for (const auto& r : inputs[in.name]) {
-      if (r.is_string()) indexed += r.get<std::string>().find("/" + kind + "/") != std::string::npos;
-      else if (r.is_object() && !r.contains("select") && r.contains("index") && r.value("kind", "") == kind) ++indexed;
+      std::string k;
+      if (r.is_string()) k = r.get<std::string>().find("/" + kind + "/") != std::string::npos ? kind : r.get<std::string>().find("/" + also + "/") != std::string::npos ? also : "";
+      else if (r.is_object() && !r.contains("select") && r.contains("index")) k = r.value("kind", "");
+      if (k == kind) ++indexed;
+      else if (k == also) ++indexed, ++others;
     }
     if (indexed)
-      warnings.push_back("inputs." + in.name + ": " + std::to_string(indexed) + " " + kind + (indexed == 1 ? "" : "s") +
+      warnings.push_back("inputs." + in.name + ": " + std::to_string(indexed) + " " + (indexed == 1 ? (others ? kind + " or " + also : kind) : (others ? kind + "s or " + also + "s" : kind + "s")) +
                          " given by index; a change that renumbers the body's " + kind + "s (a parameter, an earlier feature) can make it pick others or fail. "
                          "Prefer a rule {body, kind, select, expect}: query_entities returns one for what it matched (rule).");
   }

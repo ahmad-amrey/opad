@@ -41,6 +41,7 @@ struct InputSpec {
   int max_count = 0;                 // 0 = any number
   bool advance = false;              // selections: the first pick moves on to the next input (more: its box again)
   bool planes = false;               // faces: origin and construction planes are offered beside them (To face)
+  bool faces = false;                // edges: a face may be picked too and stands for its sharp edges (fillet, chamfer)
   // points: picked in turn with this input, one each, as pairs by position (Align's point pairs: from_points[i] goes onto
   // to_points[i]); the panel lists the pairs.
   std::string pairs_with;

@@ -334,7 +334,8 @@ void FeaturePanel::begin(const opad::design::FeatureSpec& spec, const opad::json
     auto* h = new QHBoxLayout(w.row);
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(8);
-    auto* label = new QLabel(i18n::t(QString::fromStdString(in.label)), w.row);
+    // An edge input that takes faces too (fillet, chamfer) says so here; the spec's label stays "Edges" (git outlines print it).
+    auto* label = new QLabel(in.faces ? tr("Edges or faces") : i18n::t(QString::fromStdString(in.label)), w.row);
     label->setObjectName("secondary");
     label->setFixedWidth(118);
     label->setWordWrap(true);
@@ -730,7 +731,7 @@ bool FeaturePanel::complete(QString* missing) const {
     auto it = m_widgets.find(QString::fromStdString(in.name));
     if (it == m_widgets.end() || it->second.row->isHidden()) continue;
     const Row& w = it->second;
-    const QString label = i18n::t(QString::fromStdString(in.label));
+    const QString label = in.faces ? tr("Edges or faces") : i18n::t(QString::fromStdString(in.label));
     if (w.expr && !w.expr->valid()) {
       if (missing) *missing = tr("%1: check the expression").arg(label);
       return false;

@@ -22,6 +22,17 @@ as a commit log.
 - **Mirror in a sketch can make a plain copy or flip the original.** Its new *Result* choice keeps today's copy held
   symmetric, makes a copy with nothing tying it, or turns the selected curves over in place. AI assistants get the same
   choice (`sketch_tool` mirror with `result` and a mirror line `axis`).
+- **Fillet and chamfer a whole face at once.** Fillet and Chamfer now take faces as well as edges: click a face and
+  all its sharp edges are rounded or bevelled, alongside any edges you pick. A face selected before you start the tool
+  is taken too. AI assistants can pass faces the same way.
+
+### Changed
+- **Previews of a changed body keep its own look.** While you set up a fillet, a cut or a join on a body that is
+  already there, the preview shows that body in its own colour and tints only the faces the feature adds, instead of
+  recolouring the whole body. New bodies are still previewed in the feature's colour.
+
+### Fixed
+- Orbiting from the Bottom view no longer flips the view upside down at the start of the drag.
 
 ## [0.11.0] - 2026-11-27
 
