@@ -77,7 +77,9 @@ class SketchEditor : public QObject, public SketchInput {
   // What was typed for `key`, else `fallback`; a fallback in millimetres ("2 mm") is offered in the document's unit.
   QString option(const QString& key, const QString& fallback = {}) const;
   void setOption(const QString& key, const QString& value) { m_options[key] = value; }
-  QString dimensionText(const opad::design::SkConstraint& c) const;  // "R1 in", "fx: 12.5 mm", "(45°)"
+  QString dimensionText(const opad::design::SkConstraint& c, bool fx = true) const;  // "R1 in", "fx: 12.5 mm", "(45°)"; fx false: no "fx: " (the drawn label marks it apart)
+  static QString dimensionName(const opad::design::SkConstraint& c);  // "d3": what the sketch's parameters call it
+  static bool expressionDriven(const opad::design::SkConstraint& c);  // its value comes from an expression, not a number
   // keep: Shift held with Enter or the Apply button: a tool that closes after its Apply (sketchkeys::afterApply) stays for
   // another use.
   void applyTool(bool keep = false);
@@ -162,6 +164,7 @@ class SketchEditor : public QObject, public SketchInput {
   void benchPointer();
   void benchOneShot();  // OPAD_BENCH_SKETCH_ONESHOT: a tool used once closes after Apply, Shift keeps it
   void benchMeasure();  // OPAD_BENCH_SKETCH_MEASURE: D measures, Shift+D dimensions, hovering a constraint names it
+  void benchDimNames();  // OPAD_BENCH_SKETCH_DIMNAMES: a click on a dimension puts its name into the open value box; fx marks
   void benchChainDim();  // OPAD_BENCH_SKETCH_CHAINDIM: double-click selects the chain; a dimension drawn whole while placed and typed
   void benchFillet();  // OPAD_BENCH_SKETCH_FILLET: Sketch fillet on the open sketch's line-arc corners
   void benchMovement();  // OPAD_BENCH_SKETCH_MOVEMENT: a constraint added or a dimension changed moves only what it must
@@ -391,6 +394,9 @@ class SketchEditor : public QObject, public SketchInput {
   void placeDimension(double u, double v);
   void editDimension(int id, bool fresh);
   void commitDimensionEdit();
+  bool dimensionBoxOpen() const;     // a dimension's value box waits for its value (placed, or double-clicked)
+  void insertDimensionName(int id);  // a click on another dimension while the box is open: its name at the caret
+  void fitDimensionBox();            // the box as wide as its text, centred on its dimension's label
   void filletAt(const Hit& h, double u, double v);
   void trimAt(const Hit& h, double u, double v);
   bool trimPiece(int id, double u, double v, QString& why);  // inside a change; false: nothing changed, why
@@ -629,6 +635,7 @@ class SketchEditor : public QObject, public SketchInput {
   QLineEdit* m_dimEdit = nullptr;
   int m_dimEditing = 0;
   bool m_dimFresh = false;
+  int m_dimSelStart = -1, m_dimSelLength = 0, m_dimCaret = 0;  // the box's selection and caret as it lost the keyboard (insertDimensionName)
   QString m_dimShown;  // what the value box started from: committed as it is, it changes nothing (a unit's rounding)
   double m_samplePixelSize=0;
   QTimer m_fillTimer;

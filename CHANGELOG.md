@@ -5,6 +5,14 @@ notes when the version reaches `main` (docs/releasing.md). Changes merged into `
 `## [Unreleased]`, which each development build shows as its notes. Entries are written for the people using OPAD, not
 as a commit log.
 
+## [Unreleased]
+
+### Added
+- **Build sketch dimensions from other dimensions by clicking them.** While a dimension's value box is open (just
+  placed, or double-clicked), every other dimension shows its name, such as *d3*, beside its value; click one and its name
+  goes into the box where the cursor is, so `d3 / 2` takes a click and three keys. Dimensions driven by an expression
+  carry a small *fx* before their value.
+
 ## [0.11.0] - 2026-11-27
 
 OPAD now works with 3D scans: open the raw point cloud, line a scan up with the axes from fitted planes and axes, and

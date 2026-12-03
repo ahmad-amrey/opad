@@ -56,7 +56,10 @@ Quantity_Color occ(const QColor& c) { return Quantity_Color(c.redF(), c.greenF()
 struct SketchDrawing {
   struct Seg { opad::Vec3 a, b; QColor c; bool operator==(const Seg&) const = default; };
   struct Pt { opad::Vec3 p; QColor c; bool operator==(const Pt&) const = default; };
-  struct Txt { opad::Vec3 p; QString s; QColor c; bool left = false; bool operator==(const Txt&) const = default; };  // left: starts at p (labels beside the cursor)
+  // left: starts at p (labels beside the cursor); right: ends at p (a dimension's fx marker before its value). size: logical
+  // pixels. dx: that many logical pixels from p along the screen's right, held there at any zoom and turn (a marker beside
+  // a centred label whose width is in pixels).
+  struct Txt { opad::Vec3 p; QString s; QColor c; bool left = false; float size = 13; bool right = false; double dx = 0; bool operator==(const Txt&) const = default; };
   std::vector<Seg> solid, dashed, thin, marks;  // marks: snap markers and constraint pictograms (SnapMarkers.hpp), 1.5 px
   std::vector<Seg> locked;                      // the line a Shift lock holds the pointer to: thick dashed, 3 px
   std::vector<Seg> cursor, cursorHalo;          // the drawing cursor (grid snapping): 1 px on a 3 px halo, over everything
@@ -212,19 +215,28 @@ class SketchPrs : public AIS_InteractiveObject, public SketchDrawing {
     }
     // One group per colour: a text aspect has a single colour.
     std::map<QRgb, Handle(Graphic3d_Group)> groups;
+    auto textGroup = [&](const QColor& c) {
+      Handle(Graphic3d_Group) g = prs->NewGroup();
+      Handle(Graphic3d_AspectText3d) a = new Graphic3d_AspectText3d(occ(c), font.empty() ? "" : font.c_str(), 1.0, 0.0);
+      a->SetDisplayType(Aspect_TODT_SUBTITLE);
+      a->SetColorSubTitle(Quantity_ColorRGBA(occ(textBack)));
+      g->SetGroupPrimitivesAspect(a);
+      return g;
+    };
     for (const auto& t : texts) {
-      Handle(Graphic3d_Group)& g = groups[t.c.rgb()];
-      if (g.IsNull()) {
-        g = prs->NewGroup();
-        Handle(Graphic3d_AspectText3d) a = new Graphic3d_AspectText3d(occ(t.c), font.empty() ? "" : font.c_str(), 1.0, 0.0);
-        a->SetDisplayType(Aspect_TODT_SUBTITLE);
-        a->SetColorSubTitle(Quantity_ColorRGBA(occ(textBack)));
-        g->SetGroupPrimitivesAspect(a);
+      Handle(Graphic3d_Group) g;
+      if (t.dx != 0) {  // a group of its own about p, in device pixels facing the viewer (as the sprites)
+        g = textGroup(t.c);
+        g->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_ZoomRotatePers, gp_Pnt(t.p[0], t.p[1], t.p[2])));
+      } else {
+        Handle(Graphic3d_Group)& shared = groups[t.c.rgb()];
+        if (shared.IsNull()) shared = textGroup(t.c);
+        g = shared;
       }
-      Handle(Graphic3d_Text) text = new Graphic3d_Text(static_cast<float>(13.0 * scale));
+      Handle(Graphic3d_Text) text = new Graphic3d_Text(static_cast<float>(t.size * scale));
       text->SetText(TCollection_ExtendedString(t.s.toUtf8().constData(), Standard_True));
-      text->SetPosition(gp_Pnt(t.p[0], t.p[1], t.p[2]));
-      text->SetHorizontalAlignment(t.left ? Graphic3d_HTA_LEFT : Graphic3d_HTA_CENTER);
+      text->SetPosition(t.dx != 0 ? gp_Pnt(t.dx * scale, 0, 0) : gp_Pnt(t.p[0], t.p[1], t.p[2]));
+      text->SetHorizontalAlignment(t.left ? Graphic3d_HTA_LEFT : t.right ? Graphic3d_HTA_RIGHT : Graphic3d_HTA_CENTER);
       text->SetVerticalAlignment(Graphic3d_VTA_CENTER);
       g->AddText(text);
     }
@@ -632,11 +644,21 @@ SketchEditor::Hit SketchEditor::hitTest(double u, double v) const {
 SketchEditor::Hit SketchEditor::constraintAt(double u, double v) const {
   if (!m_geometry || m_geometryJob) return {};
   const double t = tol();
+  // While a value box is open the name drawn after each value (rebuild) is part of its label: a click there inserts it.
+  const bool naming = dimensionBoxOpen();
+  const QPoint pointer = naming ? m_viewport->widgetPoint(m_frame.to_world(u, v)) : QPoint();
+  const QFontMetricsF value([] { QFont f(theme::ui().family()); f.setPixelSize(13); return f; }());
+  const QFontMetricsF name([] { QFont f(theme::ui().family()); f.setPixelSize(11); return f; }());
   for (const auto& c : m_sk.constraints) {
     if (!c.is_dimension() || !selectable(c.id)) continue;
     double lu, lv;
     labelPosition(c, lu, lv);
     if (std::fabs(lu - u) < 3.5 * t && std::fabs(lv - v) < 1.4 * t) return {Hit::Dimension, c.id};
+    if (naming && c.id != m_dimEditing) {
+      const QPoint label = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
+      const double dx = pointer.x() - label.x(), from = value.horizontalAdvance(dimensionText(c, false)) / 2;
+      if (std::abs(pointer.y() - label.y()) < 10 && dx > from && dx < from + 10 + name.horizontalAdvance(dimensionName(c))) return {Hit::Dimension, c.id};
+    }
   }
   // A constraint's badge faces the viewer at its size in pixels (a sprite): it is hit on the screen, where the view shows it now.
   if (!m_glyphHits.empty()) {
@@ -1040,7 +1062,13 @@ void SketchEditor::sketchPress(double u, double v, Qt::KeyboardModifiers mods) {
     m_boxSelecting=true;m_dragU=m_boxU=u;m_dragV=m_boxV=v;rebuild();emit changed();return;
   }
   if ((m_tool=="select" || (m_tool=="spline" && m_chain.empty())) && mods.testFlag(Qt::AltModifier)) return insertSplineNode(u,v);
-  if (m_dimEdit && m_dimEdit->isVisible()) commitDimensionEdit();
+  // A value box open and another dimension clicked: its name goes into the box at the caret (an expression built by
+  // clicking, d3 * 2); the box stays open. Anything else applies the box first.
+  if (dimensionBoxOpen()) {
+    const Hit h = constraintAt(u, v);
+    if (const SkConstraint* other = h.kind == Hit::Dimension ? m_sk.constraint(h.id) : nullptr; other && other->is_dimension()) return insertDimensionName(h.id);
+    commitDimensionEdit();
+  }
   if (m_tool == "trim") {  // a click trims at its release; a drag first is a fence (UI-28)
     m_fencing = true;
     m_fenceMoved = false;
@@ -1489,6 +1517,7 @@ void SketchEditor::sketchDoubleClick(double u, double v, Qt::KeyboardModifiers m
   if (m_tool == "line" || (m_tool == "spline" && !m_chain.empty())) return finishChain();
   const Hit h = hitTest(u, v);
   if((m_tool=="select" || m_tool=="spline") && h.kind==Hit::Point) {m_sel={h.id};editSplineNode();return;}
+  if (h.kind == Hit::Dimension && dimensionBoxOpen()) return;  // its press put its name into the open box
   if (h.kind == Hit::Dimension) return editDimension(h.id, false);  // a dimension's value, an offset's distance: edited
   // A curve: the whole chain connected to it through shared ends, as other CAD programs select it; Shift or Ctrl adds the
   // chain to the selection.
@@ -1629,6 +1658,8 @@ void SketchEditor::rebuild() {
   auto W = [&](double u, double v) { return m_frame.to_world(u, v); };
   const double px = m_viewport->pixelSize();
   m_samplePixelSize=px;
+  const bool naming = dimensionBoxOpen();  // a value box waits: every dimension shows the name a click would insert
+  const QFontMetricsF labelMetrics([] { QFont f(theme::ui().family()); f.setPixelSize(13); return f; }());
   const std::set<int> freePts(m_solved.free_points.begin(), m_solved.free_points.end());
   const std::set<int> selected(m_sel.begin(), m_sel.end());
   const std::set<int> picked(m_picked.begin(), m_picked.end());
@@ -1970,7 +2001,15 @@ void SketchEditor::rebuild() {
         }
       }
     }
-    if (!(m_dimEdit && m_dimEdit->isVisible() && m_dimEditing == c.id)) d.texts.push_back({W(lu, lv), dimensionText(c), col});  // the value box covers it while typing
+    if (naming && m_dimEditing == c.id) return;  // the value box covers it while typing
+    const QString value = dimensionText(c, false);
+    d.texts.push_back({W(lu, lv), value, col});
+    // Beside the value, along the screen's own right (the label faces the viewer): a small "fx" before it when an
+    // expression drives it, and while a value box is open each dimension's name after it, in the colour of what a click
+    // would take (the click puts the name into the box: insertDimensionName).
+    const double half = labelMetrics.horizontalAdvance(value) / 2 + 5;
+    if (expressionDriven(c)) d.texts.push_back({W(lu, lv), QStringLiteral("fx"), col, false, 10, true, -half});
+    if (naming && c.id) d.texts.push_back({W(lu, lv), dimensionName(c), t.candidate, true, 11, false, half});
   };
   for (const auto& c : m_sk.constraints)
     if (c.is_dimension()) dimension(c, false);
