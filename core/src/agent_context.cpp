@@ -7,6 +7,7 @@
 #include "opad/mass.hpp"
 #include "opad/mesh_edit.hpp"
 #include "opad/recognize.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/feature.hpp"
 #include "opad/design/provenance.hpp"
 #include "opad/design/sketch_geom.hpp"
@@ -75,7 +76,8 @@ json context(const Document& doc,const Scene& scene,const json& args) {
 json sketch_details(const Document&,const Scene& scene,const json& args) {
   const auto* sk=scene.sketch(args.at("sketch").get<std::string>());if(!sk)throw Error("Sketch no longer exists. Request context section sketches.");
   const auto section=args.value("section","summary");if(section=="summary")return sketch_summary(*sk);
-  if(section=="constraints" && sk->geometry.contains("more_constraints"))return slice(design::constraint_records(sk->geometry),args);  // both lists (Sketch::to_json)
+  // Both lists (Sketch::to_json); each dimension with its document-wide name (d7), which any numeric input can use.
+  if(section=="constraints")return slice(design::named_constraint_records(design::constraint_records(sk->geometry)),args);
   if(section=="points" || section=="entities" || section=="constraints")return sk->geometry.contains(section)?slice(sk->geometry.at(section),args):slice(json::array(),args);
   if(section=="profiles") {
     const auto geometry=design::Sketch::from_json(sk->geometry);auto regions=design::sketch_regions(geometry,sk->frame);design::identify_regions(geometry,regions,sk->frame);
@@ -142,8 +144,7 @@ json query_entities(const Document& doc,const Scene& scene,const json& args,cons
   if(entities>10000)throw Error("Body exceeds query budget of 10000 entities");
   const auto [recognition,given]=split_recognized(args.value("filters",json::object()));
   // Expressions in the filters ("height", "w / 2") as the design reads them, so the rule it hands back means the same.
-  std::vector<design::ParamDef> defs;for(const auto& p:scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
-  const json filters=design::evaluate_rule_filters(design::ParamTable(defs),given);
+  const json filters=design::evaluate_rule_filters(design::scene_parameters(scene,{},"mm"),given);
   if(filters.contains("loop") && refKind!=Ref::Kind::Edge)throw Error("a \"loop\" filter picks edges: give kind \"edge\"");
   if(filters.contains("of_face") && refKind!=Ref::Kind::Edge)throw Error("an \"of_face\" filter picks edges: give kind \"edge\"");
   const double tolerance=args.value("tolerance_mm",1e-5);
@@ -415,7 +416,7 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
       auto sk=design::Sketch::from_json(item->geometry);auto ids=a.value("entities",std::vector<int>{});
       for(int id:ids)if(!sk.entity(id)&&!sk.point(id)&&!sk.constraint(id))throw Error("Unknown sketch entity ID: "+std::to_string(id));
       if(a.value("chain",false))ids=design::connected_entities(sk,ids);
-      std::vector<design::ParamDef> definitions;for(const auto& p:scene.params)definitions.push_back({p.id,p.name,p.expr,p.comment});const design::ParamTable parameters(definitions,scene.units);
+      const design::ParamTable parameters=design::scene_parameters(scene,target);  // earlier sketches' dimensions too
       const auto tool=a.at("tool").get<std::string>();const auto inputs=a.value("inputs",json::object());
       auto length=[&](const char* key,double fallback){return design::eval_input(parameters,inputs.value(key,json(fallback)),design::Dim::Length);};
       auto single=[&]{if(ids.size()!=1)throw Error(tool+": select exactly one entity or point");return ids.front();};
@@ -446,7 +447,9 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
         design::append_reference(sk,design::derive_sketch(*doc,scene,item->frame,source,"project"),source,"project",inputs.value("linked",true));
       }
       else throw Error("Unsupported sketch tool: "+tool);
-      sk.validate();return design::apply_ops(*doc,{design::make_edit_op(target,{{"geometry_delta",design::sketch_delta(item->geometry,sk.to_json())}})},a.value("by",""));
+      sk.validate();auto out=design::apply_ops(*doc,{design::make_edit_op(target,{{"geometry_delta",design::sketch_delta(item->geometry,sk.to_json())}})},a.value("by",""));
+      if(json names=design::sketch_dimension_names(*doc,target);!names.empty())out["dimension_names"]=std::move(names);
+      return out;
     });
 }
 }

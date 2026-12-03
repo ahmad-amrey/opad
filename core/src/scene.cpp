@@ -6,6 +6,7 @@
 #include <set>
 #include <unordered_set>
 
+#include "opad/design/dimensions.hpp"
 #include "opad/design/expr.hpp"
 #include "opad/design/sketch.hpp"
 #include "opad/drawing/annotate.hpp"
@@ -922,9 +923,8 @@ struct SceneBuilder::Impl {
           parent.comments.push_back(json{{"id",reply.id},{"text",reply.text},{"by",reply.by},{"ts",reply.ts}});
     }
     std::erase_if(scene.annotations, [](const Annotation& a) { return !a.reply_to.empty(); });
-    std::vector<design::ParamDef> defs;
-    for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-    design::ParamTable table(defs);
+    // A parameter may name a sketch dimension (d1, d2...): their values as the sketches solved them.
+    const design::ParamTable table = design::scene_parameters(scene, {}, "mm");
     for (auto& p : scene.params) {
       try {
         if (table.find(p.name)->id != p.id) throw Error("another parameter is also called \"" + p.name + "\"");

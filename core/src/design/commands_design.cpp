@@ -4,6 +4,7 @@
 #include "opad/commands.hpp"
 #include "opad/agent.hpp"
 #include "opad/design/feature.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch.hpp"
 #include "opad/design/drawing_sketch.hpp"
 #include "opad/design/mesh_solid.hpp"
@@ -139,11 +140,8 @@ json picked_bodies(const Scene& scene, const json& refs) {
 }
 
 // The document's parameters as expressions read them (sketch shape picks and lengths).
-design::ParamTable scene_params(const Scene& scene) {
-  std::vector<design::ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  return design::ParamTable(std::move(defs));
-}
+// With every sketch dimension (d1, d2...) as its value: a sketch's shapes may be sized by another sketch's dimensions.
+design::ParamTable scene_params(const Scene& scene) { return design::scene_parameters(scene, {}, "mm"); }
 
 }  // namespace
 
@@ -270,6 +268,7 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         out["sketch_id"] = out["ids"][0];
         out["frame"] = design::frame_result(frame);
         if (!id_map.empty()) out["id_map"] = id_map;
+        if (json names = design::sketch_dimension_names(doc, out["sketch_id"].get<std::string>()); !names.empty()) out["dimension_names"] = std::move(names);
         return out;
       });
 
@@ -330,6 +329,7 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         out["sketch_id"] = a.at("target");
         if (!frame.is_null()) out["frame"] = frame;
         if (!id_map.empty()) out["id_map"] = id_map;
+        if (json names = design::sketch_dimension_names(doc, a.at("target").get<std::string>()); !names.empty()) out["dimension_names"] = std::move(names);
         return out;
       });
 

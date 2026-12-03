@@ -32,6 +32,7 @@
 #include "opad/recognize.hpp"
 #include "opad/design/sketch_pattern.hpp"
 #include "opad/design/sketch_curve.hpp"
+#include "opad/design/dimensions.hpp"
 
 namespace opad::design {
 
@@ -747,7 +748,7 @@ struct Walk {
     feature_refs(scene, kind, inputs, nodes, sketches, features);
     for (const auto& n : nodes) s += node_state(scene, n);
     for (const auto& id : sketches)
-      if (const SketchItem* sk = scene.sketch(id)) s += id + ":" + sk->geometry.dump() + sk->frame.to_json().dump() + ";";
+      if (const SketchItem* sk = scene.sketch(id)) s += id + ":" + fingerprint_text(sk->geometry) + sk->frame.to_json().dump() + ";";
       else s += id + ":gone;";
     for (const auto& id : features)
       if (const Feature* f = scene.feature(id)) s += id + ":" + f->result.value("plane", json()).dump() + f->result.value("axis", json()).dump() + ";";
@@ -1042,7 +1043,7 @@ struct Walk {
     const json& geometry = data.at("geometry");
     const json& plane = data.at("plane");
     Sketch sk = Sketch::from_json(geometry);
-    std::string s = "sketch|" + geometry.dump() + "|" + plane.dump() + "|";
+    std::string s = "sketch|" + fingerprint_text(geometry) + "|" + plane.dump() + "|";
     std::string error;
     const json stored = data.value("result", json::object());
     try {
@@ -1056,7 +1057,7 @@ struct Walk {
           return last_projection(stored.contains("geometry") ? stored["geometry"] : geometry, ref, mode, e.what());
         }
       });
-      s+=sk.to_json().dump();
+      s+=fingerprint_text(sk.to_json());
       evaluate_patterns(sk,ctx.params);
       s += sk.patterns.dump();
       evaluate_dimensions(sk, ctx.params);
@@ -1114,6 +1115,9 @@ struct Walk {
 
   Plan run(bool strict) {
     const bool refuse = strict && !DeferErrors::active();  // a failing new op or a broken parameter throws
+    for (auto& op : new_ops)
+      if (!op.contains("id")) op["id"] = new_uuid();
+    settle_dimension_numbers(doc, new_ops);  // every dimension that reaches the document has a number of its own
     std::vector<Op> temp;
     temp.reserve(new_ops.size());
     for (size_t i = 0; i < new_ops.size(); ++i) {
@@ -1137,47 +1141,19 @@ struct Walk {
     std::vector<ParamDef> defs;
     for (const auto& e : ops)
       if (e.op->type == "param") defs.push_back({e.op->id, e.data().value("name", ""), e.data().value("expr", ""), e.data().value("comment", "")});
-    const ParamTable params(defs);
-    if (refuse) check_params(params, ops);
+    ParamTable params(defs);
+    if (refuse) check_param_names(ops);
+    // Sketch dimensions the walk's expressions name (feature values, parameters, other sketches' dimensions): each refuses
+    // its name, saying why, until the walk has computed its sketch, which then defines its value (define_dimensions).
+    std::set<int> referenced;
+    for (const auto& e : ops) expression_numbers(e.op->type, e.data(), referenced);
+    std::vector<ParamDef> dimension_defs;  // what the walk defined, for the parameter check of the stored document
+    if (!referenced.empty()) refuse_dimensions(params, ops, referenced);
     // What is locked now stays as it is (TODO 11 UI-37); the replay to compare with only when something is locked.
     std::optional<Scene> locked_before;
     if (strict && has_locks(doc)) locked_before = resolve(doc);
 
     json errors = json::array();
-    // Parameters this change stops from evaluating (a check such as sqrt(margin / 1 mm) on a negative margin),
-    // each with its expression and reason (gap log #12: a live edit was refused as "unresolved operations" only).
-    // Refused when strict, like a failing feature.
-    if (touches_params()) {
-      std::vector<const Op*> stored;
-      for (const auto& o : doc.ops) stored.push_back(&o);
-      std::vector<ParamDef> before_defs;
-      for (const auto& e : effective_ops(stored))
-        if (e.op->type == "param") before_defs.push_back({e.op->id, e.data().value("name", ""), e.data().value("expr", ""), ""});
-      const ParamTable before(before_defs);
-      std::string broken;
-      for (const auto& d : defs) {
-        std::string now;
-        try {
-          params.value_of(d.name);
-        } catch (const std::exception& ex) {
-          now = ex.what();
-          if (now.rfind(d.name + ":", 0) != 0) now = d.name + ": " + now;
-        }
-        if (now.empty()) continue;
-        bool was_fine = false;
-        try {
-          if (before.find(d.name)) {
-            before.value_of(d.name);
-            was_fine = true;
-          }
-        } catch (const std::exception&) {
-        }
-        if (!was_fine && before.find(d.name)) continue;  // already failing: not this change
-        errors.push_back({{"op", d.id}, {"name", d.name}, {"expr", d.expr}, {"error", now}});
-        broken += (broken.empty() ? "" : "; ") + now;
-      }
-      if (refuse && !broken.empty()) throw Error("the change makes a parameter fail: " + broken);
-    }
     SceneBuilder builder(doc);
     for (const auto& e : ops) {
       if (cancel && cancel()) throw Error("cancelled");
@@ -1314,10 +1290,47 @@ struct Walk {
         regenerated.push_back(id);
       }
       data["result"] = result;
+      if (type == "sketch" && !referenced.empty()) define_dimensions(params, id, data, referenced, dimension_defs);
       try {
         builder.apply(id, type, data);
       } catch (const std::exception&) {
       }
+    }
+    if (refuse) check_params(params, ops);
+    // Parameters this change stops from evaluating (a check such as sqrt(margin / 1 mm) on a negative margin),
+    // each with its expression and reason (a live edit used to be refused as "unresolved operations" only).
+    // Refused when strict, like a failing feature.
+    if (touches_params()) {
+      std::vector<const Op*> stored;
+      for (const auto& o : doc.ops) stored.push_back(&o);
+      std::vector<ParamDef> before_defs;
+      for (const auto& e : effective_ops(stored))
+        if (e.op->type == "param") before_defs.push_back({e.op->id, e.data().value("name", ""), e.data().value("expr", ""), ""});
+      ParamTable before(before_defs);
+      for (const auto& d : dimension_defs) before.define(d);  // the dimensions as this walk found them
+      std::string broken;
+      for (const auto& d : defs) {
+        std::string now;
+        try {
+          params.value_of(d.name);
+        } catch (const std::exception& ex) {
+          now = ex.what();
+          if (now.rfind(d.name + ":", 0) != 0) now = d.name + ": " + now;
+        }
+        if (now.empty()) continue;
+        bool was_fine = false;
+        try {
+          if (before.find(d.name)) {
+            before.value_of(d.name);
+            was_fine = true;
+          }
+        } catch (const std::exception&) {
+        }
+        if (!was_fine && before.find(d.name)) continue;  // already failing: not this change
+        errors.push_back({{"op", d.id}, {"name", d.name}, {"expr", d.expr}, {"error", now}});
+        broken += (broken.empty() ? "" : "; ") + now;
+      }
+      if (refuse && !broken.empty()) throw Error("the change makes a parameter fail: " + broken);
     }
 
     if (strict) {
@@ -1358,12 +1371,17 @@ struct Walk {
     return false;
   }
 
-  void check_params(const ParamTable& params, const std::vector<EffectiveOp>& ops) const {
+  std::set<std::string> touched_params() const {
     std::set<std::string> touched;
     for (const auto& op : new_ops) {
       if (op.value("op", "") == "param") touched.insert(op["id"].get<std::string>());
       if (op.value("op", "") == "edit") touched.insert(op.value("target", ""));
     }
+    return touched;
+  }
+
+  void check_param_names(const std::vector<EffectiveOp>& ops) const {
+    const std::set<std::string> touched = touched_params();
     std::map<std::string, int> names;
     for (const auto& e : ops)
       if (e.op->type == "param") names[e.data().value("name", "")]++;
@@ -1371,9 +1389,63 @@ struct Walk {
       if (e.op->type != "param" || !touched.count(e.op->id)) continue;
       const std::string name = e.data().value("name", "");
       if (!valid_param_name(name)) throw Error("\"" + name + "\" is not a valid parameter name (letters, digits and _, not a unit or function name)");
+      if (dimension_number(name)) throw Error("\"" + name + "\" is a sketch dimension's name (d and a number): choose another parameter name");
       if (names[name] > 1) throw Error("a parameter called \"" + name + "\" already exists");
-      params.value_of(name);  // throws with the reason
     }
+  }
+
+  // After the walk: a parameter may name a sketch dimension, whose value only the walk gives.
+  void check_params(const ParamTable& params, const std::vector<EffectiveOp>& ops) const {
+    const std::set<std::string> touched = touched_params();
+    for (const auto& e : ops)
+      if (e.op->type == "param" && touched.count(e.op->id)) params.value_of(e.data().value("name", ""));  // throws with the reason
+  }
+
+  // Each dimension `referenced` names refuses its name until its sketch is computed: a later one says so, a deleted one
+  // says which sketch it was in. A parameter of that name keeps it.
+  void refuse_dimensions(ParamTable& params, const std::vector<EffectiveOp>& ops, const std::set<int>& referenced) const {
+    auto own = [&](int num) {
+      const ParamDef* d = params.find(dimension_name(num));
+      return d && d->id.rfind("dim:", 0) != 0;
+    };
+    std::set<int> live;
+    std::set<std::string> sketches;
+    for (const auto& e : ops) {
+      if (e.op->type != "sketch") continue;
+      sketches.insert(e.op->id);
+      const std::string name = e.data().value("name", "");
+      each_numbered_dimension(solved_geometry(e.data()), [&](int num, const json&) {
+        if (!referenced.count(num) || own(num)) return;
+        live.insert(num);
+        params.define(refused_dimension_def(num, e.op->id, dimension_name(num) + " is a dimension of \"" + name + "\", which comes later in the timeline"));
+      });
+    }
+    std::set<int> gone;
+    for (const int num : referenced)
+      if (!live.count(num) && !own(num)) gone.insert(num);
+    for (const auto& [num, sketch] : dimension_owners(doc, gone)) {
+      std::string name;
+      for (const auto& e : ops)
+        if (e.op->id == sketch) name = e.data().value("name", "");
+      if (name.empty())
+        if (const Op* op = doc.find_op(sketch)) name = op->data.value("name", "");
+      params.define(refused_dimension_def(num, sketch, dimension_name(num) + " was deleted " + (sketches.count(sketch) ? "from" : "with") + " \"" + name + "\""));
+    }
+  }
+
+  // A sketch just computed: its dimensions that `referenced` names are values from here on (refused while it fails).
+  void define_dimensions(ParamTable& params, const std::string& id, const json& data, const std::set<int>& referenced, std::vector<ParamDef>& defined) const {
+    const json& result = data.value("result", json::object());
+    const std::string error = result.is_object() && result.contains("error") && result["error"].is_string() ? result["error"].get<std::string>() : "";
+    const std::string name = data.value("name", "");
+    each_numbered_dimension(solved_geometry(data), [&](int num, const json& rec) {
+      if (!referenced.count(num)) return;
+      if (const ParamDef* d = params.find(dimension_name(num)); d && d->id.rfind("dim:", 0) != 0) return;  // a parameter's name
+      ParamDef def = error.empty() ? dimension_def(rec, id)
+                                   : refused_dimension_def(num, id, dimension_name(num) + " cannot be used: its sketch \"" + name + "\" fails (" + error + ")");
+      params.define(def);
+      defined.push_back(std::move(def));
+    });
   }
 };
 
@@ -1626,9 +1698,7 @@ Frame resolve_plane(const Document& doc, const Scene& scene, const json& plane) 
 json align_sketch_plane(const Document& doc, const Scene& scene, const std::string& id, const json& inputs, Frame* world) {
   const SketchItem* sk = scene.sketch(id);
   if (!sk) throw Error("pick the sketch to align");
-  std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  const ParamTable params(defs);
+  const ParamTable params = scene_parameters(scene, {}, "mm");
   const std::map<std::string, TopoDS_Shape> fresh;
   const Ctx ctx{doc, params, scene, fresh, {}};
   const Frame now = sk->frame.transformed(mat_from_trsf(align_motion(ctx, inputs, false)));

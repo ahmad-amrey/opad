@@ -81,6 +81,7 @@
 
 #include "engine.hpp"
 #include "opad/assets.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_reference.hpp"
 #include "opad/checks.hpp"
 #include "opad/mesh_edit.hpp"
@@ -2059,9 +2060,7 @@ static gp_Trsf pair_motion(const Ctx& ctx, const json& in, json* report) {
 }
 
 json point_positions(const Document& doc, const Scene& scene, const json& refs, const Cancel& cancel) {
-  std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  const ParamTable params(defs, scene.units);
+  const ParamTable params = scene_parameters(scene);  // with every sketch dimension (d1, d2...)
   const std::map<std::string, TopoDS_Shape> fresh;
   const Ctx ctx{doc, params, scene, fresh, cancel};
   json out = json::array();
@@ -3096,9 +3095,7 @@ json handle_json(const std::string& input, const gp_Pnt& origin, const gp_Vec& a
 json feature_handles(const Document& doc, const Scene& scene, const std::string& kind, const json& in) {
   json handles = json::array();
   try {
-    std::vector<ParamDef> defs;
-    for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-    const ParamTable params(defs);  // as plan_ops evaluates them
+    const ParamTable params = scene_parameters(scene, {}, "mm");  // as plan_ops evaluates them, sketch dimensions too
     const std::map<std::string, TopoDS_Shape> fresh;
     const Ctx ctx{doc, params, scene, fresh, {}};
     auto first = [&](const char* input) {
@@ -3182,9 +3179,7 @@ json feature_handles(const Document& doc, const Scene& scene, const std::string&
 }
 
 std::vector<json> derived_extrude_ops(const Document& doc, const Scene& scene, const json& inputs, const std::string& name, const std::string& component) {
-  std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  const ParamTable params(defs);
+  const ParamTable params = scene_parameters(scene, {}, "mm");
   const std::map<std::string, TopoDS_Shape> fresh;
   const Ctx ctx{doc, params, scene, fresh, {}};
   if (inputs.value("start", "profile") != "face" || inputs.value("start_shape", "follow_face") != "sketch_on_face") throw Error("the extrusion does not sketch on its start face");
