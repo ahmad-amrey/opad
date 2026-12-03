@@ -405,7 +405,8 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
   editInputs["properties"]["boundary"]={{"type","integer"},{"minimum",1}};
   editInputs["properties"]["at"]={{"type","array"},{"items",{{"type","number"}}},{"minItems",2},{"maxItems",2}};
   editInputs["properties"]["source"]={{"type","object"}};editInputs["properties"]["linked"]={{"type","boolean"},{"default",true}};editInputs["properties"]["relation"]={{"type","boolean"},{"default",true}};
-  add({"sketch_tool","Modify sketch geometry with the desktop's offset (held by an editable offset dimension), transform, repair and chain algorithms. Coordinates are local mm; angle inputs accept degree expressions. project: inputs.source ({asset,kicad,node} of a KiCad board, a reference, {sketch}) as linked curves.",
+  editInputs["properties"]["axis"]={{"type","integer"},{"minimum",1}};editInputs["properties"]["result"]={{"type","string"},{"enum",{"copy","symmetric","flip"}},{"default","copy"}};
+  add({"sketch_tool","Modify sketch geometry with the desktop's offset (held by an editable offset dimension), transform, repair and chain algorithms. Coordinates are local mm; angle inputs accept degree expressions. project: inputs.source ({asset,kicad,node} of a KiCad board, a reference, {sketch}) as linked curves. mirror: about inputs.axis (a line id), else through cx,cy at half of angle; result copy, symmetric (held by constraints) or flip (moves the originals).",
     {{"doc",{{"type","string"}}},{"target",{{"type","string"}}},{"tool",{{"type","string"},{"enum",{"offset","move","copy","rotate","scale","mirror","split","extend","heal","break_intersections","chamfer","delete","project"}}}},
      {"entities",{{"type","array"},{"items",{{"type","integer"},{"minimum",1}}},{"maxItems",10000}}},{"chain",{{"type","boolean"},{"default",false}}},{"inputs",editInputs},{"by",{{"type","string"}}}},true},
     [](Document* doc,const json& a){
@@ -425,10 +426,16 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
         if(groups.empty())throw Error("select a connected curve chain first");
         for(const auto& g:groups)if(inputs.value("relation",true))design::offset_relationship(sk,g.ids,distance,round,expr);else design::offset_entities(sk,g.ids,distance,round);
       }
-      else if(tool=="move" || tool=="copy" || tool=="rotate" || tool=="scale" || tool=="mirror") {
+      else if(tool=="mirror"){  // a plain copy unless inputs.result says symmetric or flip, as the desktop's Mirror offers
+        design::SketchTransform transform;transform.cx=length("cx",0);transform.cy=length("cy",0);transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);
+        const auto result=inputs.value("result",std::string("copy"));
+        if(result!="copy" && result!="symmetric" && result!="flip")throw Error("mirror: inputs.result is copy, symmetric or flip");
+        design::mirror_entities(sk,ids,inputs.value("axis",0),transform,result=="flip"?design::MirrorResult::Flip:result=="symmetric"?design::MirrorResult::Symmetric:design::MirrorResult::Copy);
+      }
+      else if(tool=="move" || tool=="copy" || tool=="rotate" || tool=="scale") {
         design::SketchTransform transform;transform.x=length("x",0);transform.y=length("y",0);transform.cx=length("cx",0);transform.cy=length("cy",0);
-        transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);transform.scale=design::eval_input(parameters,inputs.value("scale",json(1)),design::Dim::None);transform.mirror=tool=="mirror";
-        design::transform_entities(sk,ids,transform,tool=="copy" || tool=="mirror");
+        transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);transform.scale=design::eval_input(parameters,inputs.value("scale",json(1)),design::Dim::None);
+        design::transform_entities(sk,ids,transform,tool=="copy");
       }else if(tool=="heal"){const auto tolerance=length("tolerance",.01);design::heal_endpoints(sk,tolerance);design::heal_to_curves(sk,tolerance);}
       else if(tool=="split" || tool=="extend") {const auto at=inputs.at("at").get<std::array<double,2>>();if(tool=="split")design::split_entity(sk,single(),at[0],at[1]);else design::extend_entity(sk,single(),inputs.at("boundary").get<int>(),at[0],at[1]);}
       else if(tool=="break_intersections")design::break_intersections(sk,ids);

@@ -3,6 +3,7 @@
 #include "opad/design/sketch_pattern.hpp"
 #include "opad/design/sketch_create.hpp"
 #include <BRepAdaptor_Curve.hxx>
+#include <algorithm>
 #include <cmath>
 using namespace opad::design;
 using E=SkEntity::Type;
@@ -361,4 +362,54 @@ TEST(chamfers_cut_every_corner_of_a_constrained_rectangle) {
   Sketch three;const int o=three.add_point(0,0);
   for(const auto& [x,y]:std::vector<std::pair<double,double>>{{10,0},{0,10},{-10,-10}})three.add_line(o,three.add_point(x,y));
   const auto before=three.to_json();CHECK_THROWS(chamfer_corner(three,o,1,1));CHECK(three.to_json()==before);
+}
+
+// Mirror's three outcomes (the sketch panel's Result, sketch_tool's inputs.result): a copy held symmetric about the line, a
+// plain copy, the curves themselves flipped (their rigid group along); the axis line never mirrored.
+TEST(mirror_entities_symmetric_copy_and_flip) {
+  auto make=[](int& line,int& axis,int& free){
+    Sketch sk;line=sk.add_line(sk.add_point(-20,0),sk.add_point(-10,5));axis=sk.add_line(sk.add_point(0,-10),sk.add_point(0,10),true);
+    free=sk.add_point(-15,-5);sk.add_constraint(SkConstraint::Type::Rigid,{line,free});return sk;
+  };
+  auto count=[](const Sketch& sk,SkConstraint::Type t){return std::count_if(sk.constraints.begin(),sk.constraints.end(),[t](const SkConstraint& c){return c.type==t;});};
+  int line=0,axis=0,free=0;
+  {  // symmetric about the picked line: two Symmetric constraints naming it, the copy mirrored, the sketch solves
+    Sketch sk=make(line,axis,free);
+    const auto copies=mirror_entities(sk,{line,axis},axis,{},MirrorResult::Symmetric);
+    CHECK_EQ(copies.size(),size_t(1));CHECK_EQ(count(sk,SkConstraint::Type::Symmetric),2);
+    CHECK_NEAR(sk.point(sk.entity(copies[0])->p[0])->x,20,1e-12);CHECK_NEAR(sk.point(sk.entity(copies[0])->p[1])->y,5,1e-12);
+    for(const auto& c:sk.constraints)if(c.type==SkConstraint::Type::Symmetric)CHECK_EQ(c.refs[2],axis);
+    CHECK(solve(sk).converged);
+  }
+  {  // symmetric about the Y axis (no line): a fixed construction line made for it
+    Sketch sk=make(line,axis,free);const size_t before=sk.entities.size();
+    SketchTransform t;t.angle=M_PI;
+    mirror_entities(sk,{line},0,t,MirrorResult::Symmetric);
+    CHECK_EQ(sk.entities.size(),before+2);CHECK_EQ(count(sk,SkConstraint::Type::Symmetric),2);
+    const SkEntity* made=nullptr;for(const auto& e:sk.entities)if(e.fixed && e.construction)made=&e;
+    CHECK(made!=nullptr);CHECK_NEAR(sk.point(made->p[1])->x,0,1e-12);
+    CHECK(solve(sk).converged);
+  }
+  {  // a plain copy: nothing ties it
+    Sketch sk=make(line,axis,free);const size_t constraints=sk.constraints.size();
+    const auto copies=mirror_entities(sk,{line},axis,{},MirrorResult::Copy);
+    CHECK_EQ(sk.constraints.size(),constraints);CHECK_NEAR(sk.point(sk.entity(copies[0])->p[0])->x,20,1e-12);
+    CHECK_NEAR(sk.point(sk.entity(line)->p[0])->x,-20,0);
+  }
+  {  // flip: the line itself, the point rigid with it along, nothing added
+    Sketch sk=make(line,axis,free);const size_t entities=sk.entities.size(),constraints=sk.constraints.size();
+    mirror_entities(sk,{line},axis,{},MirrorResult::Flip);
+    CHECK_EQ(sk.entities.size(),entities);CHECK_EQ(sk.constraints.size(),constraints);
+    CHECK_NEAR(sk.point(sk.entity(line)->p[0])->x,20,1e-12);CHECK_NEAR(sk.point(free)->x,15,1e-12);CHECK_NEAR(sk.point(free)->y,-5,1e-12);
+    CHECK_NEAR(sk.point(sk.entity(axis)->p[0])->x,0,0);
+    CHECK(solve(sk).converged);
+  }
+  {  // an oblique line through the transform: (cx, cy) and twice its angle; a flipped arc keeps its quarter
+    Sketch sk;const int arc=sk.add_arc(sk.add_point(0,0),sk.add_point(10,0),sk.add_point(0,10));
+    SketchTransform t;t.angle=2*M_PI/4;  // the line y = x
+    mirror_entities(sk,{arc},0,t,MirrorResult::Flip);
+    BRepAdaptor_Curve curve(entity_edge(sk,*sk.entity(arc),{}));CHECK_NEAR(curve.LastParameter()-curve.FirstParameter(),M_PI/2,1e-9);
+    CHECK_THROWS(mirror_entities(sk,{},0,t,MirrorResult::Copy));
+    CHECK_THROWS(mirror_entities(sk,{arc},arc,t,MirrorResult::Copy));  // an arc is no mirror line
+  }
 }

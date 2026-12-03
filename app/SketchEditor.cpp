@@ -1037,7 +1037,7 @@ void SketchEditor::sketchPress(double u, double v, Qt::KeyboardModifiers mods) {
   if(edgeSelection && hitTest(u,v).kind==Hit::None){
     if(!(mods & (Qt::ShiftModifier|Qt::ControlModifier)))m_sel.clear();
     m_boxStart=m_sel;
-    m_boxSelecting=true;m_dragU=m_boxU=u;m_dragV=m_boxV=v;rebuild();emit changed();return;
+    startWindow(u,v);rebuild();emit changed();return;
   }
   if ((m_tool=="select" || (m_tool=="spline" && m_chain.empty())) && mods.testFlag(Qt::AltModifier)) return insertSplineNode(u,v);
   if (m_dimEdit && m_dimEdit->isVisible()) commitDimensionEdit();
@@ -1069,8 +1069,8 @@ void SketchEditor::sketchPress(double u, double v, Qt::KeyboardModifiers mods) {
     m_dragU = u;
     m_dragV = v;
     m_dragStart.clear();
-    m_boxSelecting=h.kind==Hit::None;
-    m_boxU=u;m_boxV=v;
+    m_boxSelecting=false;
+    if(h.kind==Hit::None)startWindow(u,v);
     if (h.kind == Hit::Point) {
       if (const SkPoint* p = m_sk.point(h.id)) m_dragStart.push_back({p->id, {p->x, p->y}});
     } else if (h.kind == Hit::Entity) {
@@ -1144,7 +1144,17 @@ bool SketchEditor::dragSnap(double u, double v, Qt::KeyboardModifiers mods, doub
 
 void SketchEditor::sketchMove(double u, double v, Qt::KeyboardModifiers mods, bool dragging) {
   if (!m_active) return;
-  if(m_boxSelecting && dragging) {m_boxU=u;m_boxV=v;updateTransient();return;}
+  if(m_boxSelecting && dragging) {
+    m_boxU=u;m_boxV=v;
+    if(m_lassoing) {
+      // The lasso's rule is set by its first few pixels on screen (rightwards: window); its path takes a point every two pixels.
+      if(!m_lassoSide && std::fabs(screenDx(u-m_dragU,v-m_dragV))>=4)m_lassoSide=screenDx(u-m_dragU,v-m_dragV)>0?1:-1;
+      double rx=1,ry=0,ux=0,uy=1;pixelAxes(rx,ry,ux,uy);
+      const auto& last=m_lassoPath.back();
+      if(std::hypot(u-last.first,v-last.second)>=2*std::hypot(rx,ry))m_lassoPath.push_back({u,v});
+    }
+    updateTransient();return;
+  }
   if(m_imageDrag && dragging) {imageDragTo(u,v);return;}
   if(m_fencing && dragging) {
     m_fenceToU=u;m_fenceToV=v;
@@ -1382,11 +1392,35 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
   }
   if(m_active && m_boxSelecting) {
     m_boxSelecting=false;
-    if(m_geometry && !m_geometryJob && std::hypot(u-m_dragU,v-m_dragV)>tol()) {
-      const double x0=std::min(u,m_dragU),x1=std::max(u,m_dragU),y0=std::min(v,m_dragV),y1=std::max(v,m_dragV);
-      const bool crossing=u<m_dragU;
-      auto inside=[&](double x,double y){return x>=x0 && x<=x1 && y>=y0 && y<=y1;};
+    m_boxU=u;m_boxV=v;
+    const bool lasso=m_lassoing;
+    if(lasso)m_lassoPath.push_back({u,v});
+    const bool crossing=windowCrossing();
+    // The lasso: its path closed back to the start. Its extent and box (what the geometry cache is asked for).
+    double x0=std::min(u,m_dragU),x1=std::max(u,m_dragU),y0=std::min(v,m_dragV),y1=std::max(v,m_dragV);
+    if(lasso)for(const auto& [x,y]:m_lassoPath)x0=std::min(x0,x),x1=std::max(x1,x),y0=std::min(y0,y),y1=std::max(y1,y);
+    const bool big=lasso?m_lassoPath.size()>=3 && std::max(x1-x0,y1-y0)>tol():std::hypot(u-m_dragU,v-m_dragV)>tol();
+    const std::vector<std::pair<double,double>> path=std::move(m_lassoPath);
+    m_lassoPath.clear();m_lassoing=false;
+    if(m_geometry && !m_geometryJob && big) {
+      auto inside=[&](double x,double y) {
+        if(!lasso)return x>=x0 && x<=x1 && y>=y0 && y<=y1;
+        bool in=false;  // even-odd: a ray to +u crosses the closed path an odd number of times
+        for(size_t i=0,j=path.size()-1;i<path.size();j=i++) {
+          const auto [xi,yi]=path[i];const auto [xj,yj]=path[j];
+          if((yi>y)!=(yj>y) && x<(xj-xi)*(y-yi)/(yj-yi)+xi)in=!in;
+        }
+        return in;
+      };
       auto crosses=[&](double ax,double ay,double bx,double by) {
+        if(lasso) {  // the segment meets one of the closed path's sides
+          auto side=[](double px,double py,double qx,double qy,double rx,double ry){const double c=(qx-px)*(ry-py)-(qy-py)*(rx-px);return (c>0)-(c<0);};
+          for(size_t i=0,j=path.size()-1;i<path.size();j=i++) {
+            const auto [cx,cy]=path[j];const auto [dx,dy]=path[i];
+            if(side(ax,ay,bx,by,cx,cy)*side(ax,ay,bx,by,dx,dy)<0 && side(cx,cy,dx,dy,ax,ay)*side(cx,cy,dx,dy,bx,by)<0)return true;
+          }
+          return false;
+        }
         double low=0,high=1;
         auto clip=[&](double p,double q){if(std::fabs(p)<1e-15)return q>=0;double r=q/p;if(p<0)low=std::max(low,r);else high=std::min(high,r);return low<=high;};
         return clip(ax-bx,ax-x0)&&clip(bx-ax,x1-ax)&&clip(ay-by,ay-y0)&&clip(by-ay,y1-ay);
@@ -1395,7 +1429,10 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
       std::set<int> selected(m_sel.begin(),m_sel.end());
       for(size_t index:candidates.entities){if(index>=m_sk.entities.size())continue;const auto& e=m_sk.entities[index];if(!selectable(e.id))continue;
         const auto pts=sampled(e);bool all=!pts.empty(),any=false;
-        for(size_t i=0;i<pts.size();++i) {bool in=inside(pts[i].first,pts[i].second);all&=in;any|=in;if(i)any|=crosses(pts[i-1].first,pts[i-1].second,pts[i].first,pts[i].second);}
+        for(size_t i=0;i<pts.size();++i) {
+          bool in=inside(pts[i].first,pts[i].second);all&=in;any|=in;
+          if(i && (crossing || lasso) && crosses(pts[i-1].first,pts[i-1].second,pts[i].first,pts[i].second)){any=true;if(lasso)all=false;}
+        }
         if(crossing?any:all)if(selected.insert(e.id).second)m_sel.push_back(e.id);
       }
       if(m_tool=="select")for(size_t index:candidates.points){if(index>=m_sk.points.size())continue;const auto& p=m_sk.points[index];if(selectable(p.id)&&inside(p.x,p.y)&&selected.insert(p.id).second)m_sel.push_back(p.id);}
@@ -2096,6 +2133,36 @@ void SketchEditor::pixelAxes(double& rx, double& ry, double& ux, double& uy) con
     rx = (u1 - u0) / 100, ry = (v1 - v0) / 100, ux = (u2 - u0) / 100, uy = (v2 - v0) / 100;  // 100 px apart: planePoint takes whole device pixels
 }
 
+// The selection window (a press on nothing in Select and the tools that pick curves): a box or a lasso as the panel says.
+void SketchEditor::startWindow(double u, double v) {
+  m_boxSelecting = true;
+  m_dragU = m_boxU = u;
+  m_dragV = m_boxV = v;
+  m_lassoing = selectShape() == "lasso";
+  m_lassoSide = 0;
+  m_lassoPath.clear();
+  if (m_lassoing) m_lassoPath.push_back({u, v});
+}
+
+QString SketchEditor::selectShape() const {
+  return option("selectShape", QSettings().value("sketch/selectShape", "box").toString()) == "lasso" ? "lasso" : "box";
+}
+
+// d = a R + b U, R and U one screen pixel right and up in sketch coordinates: a is the screen dx. Read on screen, so a
+// sketch seen from behind (its u axis to the left) keeps the rule: rightwards is a window.
+double SketchEditor::screenDx(double du, double dv) const {
+  double rx = 1, ry = 0, ux = 0, uy = 1;
+  pixelAxes(rx, ry, ux, uy);
+  const double det = rx * uy - ry * ux;
+  if (std::fabs(det) < 1e-300) return du;
+  return (du * uy - dv * ux) / det;
+}
+
+bool SketchEditor::windowCrossing() const {
+  if (m_lassoing) return m_lassoSide < 0;
+  return screenDx(m_boxU - m_dragU, m_boxV - m_dragV) < 0;
+}
+
 void SketchEditor::setShowConstraints(bool on) {
   if (m_showConstraints == on) return;
   m_showConstraints = on;
@@ -2200,12 +2267,22 @@ void SketchEditor::updateTransient() {
     }
   }
   if(m_boxSelecting) {
-    const QColor color=m_boxU<m_dragU?t.green:t.sel;
-    auto& lines=m_boxU<m_dragU?d.dashed:d.thin;
+    // Crossing (dragged leftwards on screen): green and dashed; window: the selection colour, solid.
+    const bool crossing=windowCrossing();
+    const QColor color=crossing?t.green:t.sel;
+    auto& lines=crossing?d.dashed:d.thin;
+    if(m_lassoing) {
+      for(size_t i=1;i<m_lassoPath.size();++i)lines.push_back({W(m_lassoPath[i-1].first,m_lassoPath[i-1].second),W(m_lassoPath[i].first,m_lassoPath[i].second),color});
+      if(!m_lassoPath.empty()) {
+        lines.push_back({W(m_lassoPath.back().first,m_lassoPath.back().second),W(m_boxU,m_boxV),color});
+        lines.push_back({W(m_boxU,m_boxV),W(m_dragU,m_dragV),color});  // closed back to the start, as it will select
+      }
+    } else {
     lines.push_back({W(m_dragU,m_dragV),W(m_boxU,m_dragV),color});
     lines.push_back({W(m_boxU,m_dragV),W(m_boxU,m_boxV),color});
     lines.push_back({W(m_boxU,m_boxV),W(m_dragU,m_boxV),color});
     lines.push_back({W(m_dragU,m_boxV),W(m_dragU,m_dragV),color});
+    }
   }
   // A grid node a dragged point snapped to: the grid marker.
   if(m_dragging && m_dragMoved && m_dragGrid)mark(m_dragGridU,m_dragGridV,snapmarkers::marker(snapmarkers::Marker::Grid),0,0,t.green);

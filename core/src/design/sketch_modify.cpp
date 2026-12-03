@@ -314,6 +314,37 @@ std::vector<int> transform_entities(Sketch& sk,const std::vector<int>& picked,co
   sk.validate();return result;
 }
 
+std::vector<int> mirror_entities(Sketch& sk,const std::vector<int>& picked,int axis,SketchTransform t,MirrorResult result) {
+  if(axis) {
+    const auto* line=sk.entity(axis);
+    if(!line || line->type!=SkEntity::Type::Line)throw Error("pick a line to mirror about");
+    const auto a=*sk.point(line->p[0]),b=*sk.point(line->p[1]);
+    if(std::hypot(b.x-a.x,b.y-a.y)<1e-12)throw Error("the mirror line has no length");
+    t.angle=2*std::atan2(b.y-a.y,b.x-a.x);t.cx=a.x;t.cy=a.y;
+  }
+  t.mirror=true;t.x=t.y=0;t.scale=1;
+  std::vector<int> sources;
+  for(int id:picked)if(id!=axis && sk.entity(id) && std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);
+  if(sources.empty())throw Error("select curves to mirror");
+  if(result==MirrorResult::Flip)return transform_entities(sk,sources,t,false);
+  if(result==MirrorResult::Symmetric && !axis) {  // a fixed construction line along the axis, for the constraints to name
+    const double half=t.angle/2;
+    const int a=sk.add_point(t.cx,t.cy,true),b=sk.add_point(t.cx+std::cos(half),t.cy+std::sin(half),true);
+    axis=sk.add_line(a,b,true);sk.entity(axis)->fixed=true;
+  }
+  const auto copies=transform_entities(sk,sources,t,true);
+  if(result==MirrorResult::Symmetric) {
+    std::set<std::pair<int,int>> points;
+    for(size_t i=0;i<sources.size();++i) {
+      const auto source=*sk.entity(sources[i]),copy=*sk.entity(copies[i]);
+      for(size_t k=0;k<source.p.size();++k)points.insert({source.p[k],copy.p[source.type==SkEntity::Type::Arc&&k>0?3-k:k]});
+      if(source.type==SkEntity::Type::Circle)sk.add_constraint(SkConstraint::Type::Equal,{source.id,copy.id});
+    }
+    for(auto [a,b]:points)sk.add_constraint(SkConstraint::Type::Symmetric,{a,b,axis});
+  }
+  return copies;
+}
+
 bool align_ends(const Sketch& sk,int curve,int& a,int& b) {
   const SkEntity* e=sk.entity(curve);
   if(!e)return false;

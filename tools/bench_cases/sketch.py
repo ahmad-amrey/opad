@@ -57,6 +57,10 @@ CASES = [
     # D measures in a sketch and adds nothing (a line, a point square to it, a circle, the nearest distance), Shift+D is
     # Dimension; hovering a dimension's value names it in the status bar and a tooltip (SketchMeasureBench.cpp).
     ("sketch-measure", "empty", {"OPAD_BENCH_SKETCH_MEASURE": "{prefix}"}),
+    # Selection window = Lasso: rightwards first takes what lies wholly inside the freehand path, leftwards what it touches; a
+    # box read on screen (seen from below, rightwards in u is a crossing); Mirror's Result: symmetric copy, plain copy, flip
+    # (the rigid group along) (SketchLassoMirrorBench.cpp).
+    ("sketch-lasso", "empty", {"OPAD_BENCH_SKETCH_LASSO": "{prefix}"}),
     # A constraint added through the tool (Coincident: a short line's end onto a profile's bottom edge) and a dimension
     # typed in its box move only what they name and what must follow (SolveOptions::moves, SketchMovementBench.cpp).
     ("sketch-movement", "empty", {"OPAD_BENCH_SKETCH_MOVEMENT": "{prefix}"}),

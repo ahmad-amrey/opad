@@ -94,6 +94,10 @@ sections; `guide_section: "<id>"` returns one, `"all"` the whole guide.
   its coordinate from the sketch origin, signed: two of them fix a point at (expression, expression).
 - A change the solver cannot satisfy is refused; nothing is over-constrained. `sketch_details` reports the degrees of
   freedom and the closed profiles.
+- `sketch_tool` mirror: about `inputs.axis` (a line id; else the line through `cx`, `cy` at half of `angle`).
+  `inputs.result`: `copy` (default, nothing ties it), `symmetric` (the copy held by symmetric constraints on its point
+  pairs, equal on circles; without an axis line a fixed construction line is made) or `flip` (the curves themselves are
+  reflected, their rigid groups along).
 
 ## Shapes
 

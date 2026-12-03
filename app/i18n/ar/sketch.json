@@ -470,5 +470,13 @@
  "Sketch fillet: a spline ends here; fillets join lines and arcs": "تدوير زاوية الرسم: ينتهي هنا منحنى حر؛ والتقويس يصل بين الخطوط والأقواس",
  "Sketch fillet: the two curves meet tangent here, so there is no corner to round": "تدوير زاوية الرسم: يلتقي المنحنيان هنا متماسين، فلا زاوية لتدويرها",
  "Sketch fillet: a %1 fillet does not fit this corner; %2 at most fits": "تدوير زاوية الرسم: لا يتسع هذا الركن لتقويس %1؛ يتسع %2 على الأكثر",
- "Sketch fillet: no fillet fits this corner; the curves are too short": "تدوير زاوية الرسم: لا يتسع هذا الركن لأي تقويس؛ المنحنيات أقصر من اللازم"
+ "Sketch fillet: no fillet fits this corner; the curves are too short": "تدوير زاوية الرسم: لا يتسع هذا الركن لأي تقويس؛ المنحنيات أقصر من اللازم",
+ "Copy, kept symmetric": "نسخة تبقى متماثلة",
+ "Plain copy": "نسخة عادية",
+ "Flip the original": "قلب الأصل",
+ "Selection window": "نافذة التحديد",
+ "Drag on empty space: rightwards selects what lies wholly inside, leftwards what it touches.": "اسحب على مساحة فارغة: نحو اليمين يحدد ما يقع داخلها كليًا، ونحو اليسار ما تلمسه.",
+ "pick a line to mirror about": "اختر خطًا للانعكاس حوله",
+ "the mirror line has no length": "خط الانعكاس بلا طول",
+ "select curves to mirror": "حدد منحنيات لعكسها"
 }

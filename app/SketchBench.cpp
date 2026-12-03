@@ -37,3 +37,4 @@ OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_MEASURE, sketchMeasure, benchMeasure)       
 OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_CHAINDIM, sketchChainDim, benchChainDim)           // double-click chains, live dimension
 OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_FILLET, sketchFillet, benchFillet)                 // fillets on a drawing-like profile
 OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_MOVEMENT, sketchMovement, benchMovement)           // least movement
+OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_LASSO, sketchLasso, benchLassoMirror)              // lasso and box windows, mirror outcomes

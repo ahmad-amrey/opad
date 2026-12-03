@@ -5,6 +5,16 @@ notes when the version reaches `main` (docs/releasing.md). Changes merged into `
 `## [Unreleased]`, which each development build shows as its notes. Entries are written for the people using OPAD, not
 as a commit log.
 
+## [Unreleased]
+
+### Added
+- **Lasso selection in sketches.** Set *Selection window* to *Lasso* in the sketch panel and drag a freehand loop
+  round the curves you want; as with the box, dragging rightwards takes what lies wholly inside, leftwards what it
+  touches. The box now reads its direction on screen, so it behaves the same when you look at a sketch from below.
+- **Mirror in a sketch can make a plain copy or flip the original.** Its new *Result* choice keeps today's copy held
+  symmetric, makes a copy with nothing tying it, or turns the selected curves over in place. AI assistants get the same
+  choice (`sketch_tool` mirror with `result` and a mirror line `axis`).
+
 ## [0.11.0] - 2026-11-27
 
 OPAD now works with 3D scans: open the raw point cloud, line a scan up with the axes from fitted planes and axes, and
