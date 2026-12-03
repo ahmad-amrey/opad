@@ -57,6 +57,9 @@ CASES = [
     # D measures in a sketch and adds nothing (a line, a point square to it, a circle, the nearest distance), Shift+D is
     # Dimension; hovering a dimension's value names it in the status bar and a tooltip (SketchMeasureBench.cpp).
     ("sketch-measure", "empty", {"OPAD_BENCH_SKETCH_MEASURE": "{prefix}"}),
+    # The scene's sketches around sketch mode (SketchDisplayBench.cpp): editing one draws the others muted, leaving brings the
+    # sketch blue back; a construction line is drawn dashed outside sketch mode too, apart from the solid curves.
+    ("sketch-display", "empty", {"OPAD_BENCH_SKETCH_DISPLAY": "{prefix}"}),
     # A constraint added through the tool (Coincident: a short line's end onto a profile's bottom edge) and a dimension
     # typed in its box move only what they name and what must follow (SolveOptions::moves, SketchMovementBench.cpp).
     ("sketch-movement", "empty", {"OPAD_BENCH_SKETCH_MOVEMENT": "{prefix}"}),

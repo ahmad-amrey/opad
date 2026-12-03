@@ -5,6 +5,13 @@ notes when the version reaches `main` (docs/releasing.md). Changes merged into `
 `## [Unreleased]`, which each development build shows as its notes. Entries are written for the people using OPAD, not
 as a commit log.
 
+## [Unreleased]
+
+### Changed
+- **The sketch you edit stands out.** While a sketch is open for editing, the other sketches in the view are drawn in a
+  quieter colour, and they get their own colour back when you finish. Construction lines stay dashed after you leave the
+  sketch, so they no longer look like the curves a feature uses.
+
 ## [0.11.0] - 2026-11-27
 
 OPAD now works with 3D scans: open the raw point cloud, line a scan up with the axes from fitted planes and axes, and

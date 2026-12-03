@@ -91,7 +91,8 @@ BodyLook Viewport::shownLook(const std::string& body) const {
 
 BodyLook Viewport::sketchLook(const std::string& id) const {
   BodyLook base;
-  base.color = {m_tokens.sel.redF(), m_tokens.sel.greenF(), m_tokens.sel.blueF()};
+  const QColor& c = m_sketchInput ? m_tokens.sketchMuted : m_tokens.sel;  // sketch mode: the edited one is the editor's
+  base.color = {c.redF(), c.greenF(), c.blueF()};
   std::array<const LookDelta*, kLookSources> found{};
   for (size_t s = 0; s < kLookSources; ++s)
     if (const auto it = m_lookLayers[s].find(id); it != m_lookLayers[s].end()) found[s] = &it->second;
@@ -262,7 +263,8 @@ void Viewport::applySketchLook(SketchWire& wire, const BodyLook& look) {
   if (look.color != was.color || look.opacity != was.opacity) {
     const Quantity_Color c = rgb(looks::mix(look.color, {m_tokens.vp.redF(), m_tokens.vp.greenF(), m_tokens.vp.blueF()}, 1 - look.opacity));
     const Handle(Prs3d_Drawer)& d = ais->Attributes();
-    for (const Handle(Prs3d_LineAspect)& line : {d->WireAspect(), d->LineAspect(), d->FreeBoundaryAspect()})
+    const Handle(BodyShape) body = Handle(BodyShape)::DownCast(ais);
+    for (const Handle(Prs3d_LineAspect)& line : {d->WireAspect(), d->LineAspect(), d->FreeBoundaryAspect(), body.IsNull() ? Handle(Prs3d_LineAspect)() : body->dashedAspect()})
       if (!line.IsNull()) line->SetColor(c);
     if (!d->PointAspect().IsNull()) d->PointAspect()->SetColor(c);
     ais->SynchronizeAspects();
@@ -311,7 +313,22 @@ opad::json Viewport::benchLookState(const std::string& body) const {
     const auto shape = Handle(BodyShape)::DownCast(ais);
     faces = {{"faces", counts}, {"drawn", tint->second.ais == ais.get() && !shape.IsNull() && shape->displayPrs() && !shape->displayPrs()->painted.empty()}};
   }
-  return {{"faceTint", faces}, {"displayed", m_ctx->IsDisplayed(ais)}, {"activated", modes.Extent()}, {"transparency", ais->Transparency()}, {"color", {r, g, b}},
+  opad::json construction = nullptr;  // a sketch's construction curves: drawn dashed apart from its other lines
+  if (const auto shape = Handle(BodyShape)::DownCast(ais); wire != m_sketchWires.end() && !shape.IsNull() && shape->prs()) {
+    const BodyPrs& prs = *shape->prs();
+    auto segments = [](const Handle(Graphic3d_ArrayOfSegments)& lines) { return lines.IsNull() ? 0 : lines->VertexNumber() / 2; };
+    Quantity_Color dc;
+    int dashedType = -1;
+    if (const Handle(Prs3d_LineAspect) dashed = shape->dashedAspectMade(); !dashed.IsNull()) {
+      dc = dashed->Aspect()->Color();
+      dashedType = int(dashed->Aspect()->LineType());
+    }
+    double dr = 0, dg = 0, db = 0;
+    dc.Values(dr, dg, db, Quantity_TOC_sRGB);
+    construction = {{"segments", segments(prs.dashedLines)}, {"solidSegments", segments(prs.solidLines)}, {"allSegments", segments(prs.boundaries)},
+                    {"lineType", dashedType}, {"color", {dr, dg, db}}};
+  }
+  return {{"construction", construction}, {"faceTint", faces}, {"displayed", m_ctx->IsDisplayed(ais)}, {"activated", modes.Extent()}, {"transparency", ais->Transparency()}, {"color", {r, g, b}},
           {"layer", ais->ZLayer()}, {"depth_test", layer.ToEnableDepthTest()}, {"depth_write", layer.ToEnableDepthWrite()},
           {"translation", {t.X(), t.Y(), t.Z()}}, {"selected", m_ctx->IsSelected(ais)},
           {"lineWidth", line->Width()}, {"lineType", int(line->LineType())}, {"linePattern", line->LinePattern()}, {"lineFactor", line->LineStippleFactor()},
