@@ -47,7 +47,8 @@ inline int next_dimension_number(const Document& doc) { return highest_dimension
 bool number_dimensions(Sketch& sk, int& next);
 
 // Plan time, on the new ops in place: every dimension of a new sketch or a sketch edit gets a number no other dimension of
-// the log has. One without, or with one another sketch's dimension holds, takes the number its constraint had (an older
+// the log has, above every name the document's expressions already write, in constraint order (so a new sketch's own
+// expressions may name the numbers it takes: next_dimension_number, then on). One without, or with one another sketch's dimension holds, takes the number its constraint had (an older
 // build's edit drops them), else the next free one; the op's own expressions follow a number changed that way.
 void settle_dimension_numbers(const Document& doc, std::vector<json>& new_ops);
 

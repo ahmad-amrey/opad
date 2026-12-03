@@ -231,7 +231,8 @@ void settle_dimension_numbers(const Document& doc, std::vector<json>& new_ops) {
     });
     op_numbers(op.type, op.data, named);
   }
-  for (const auto& op : new_ops) op_numbers(op.value("op", ""), op, named);  // what the new ops name stays free as well
+  // Only names the document already holds stay free (a removed dimension's users must not get a new one by its name);
+  // what the new ops write may well be the numbers they are about to take (a sketch whose height is "d1 / 2").
   if (!named.empty()) top = std::max(top, *named.rbegin());
   auto held_by_others = [&](int num, const Key& key) {
     const auto it = owners.find(num);
