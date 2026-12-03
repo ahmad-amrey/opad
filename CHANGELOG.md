@@ -12,6 +12,10 @@ as a commit log.
   placed, or double-clicked), every other dimension shows its name, such as *d3*, beside its value; click one and its name
   goes into the box where the cursor is, so `d3 / 2` takes a click and three keys. Dimensions driven by an expression
   carry a small *fx* before their value.
+### Changed
+- **The sketch you edit stands out.** While a sketch is open for editing, the other sketches in the view are drawn in a
+  quieter colour, and they get their own colour back when you finish. Construction lines stay dashed after you leave the
+  sketch, so they no longer look like the curves a feature uses.
 
 ## [0.11.0] - 2026-11-27
 

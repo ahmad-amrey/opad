@@ -1323,10 +1323,12 @@ class Viewport : public QWidget, protected AIS_ViewController {
     BodyLook look;  // as applied (ViewportLooks.cpp); colour = the selection blue it is drawn in
   };
   std::map<std::string, SketchWire> m_sketchWires;
-  // A sketch's look: the layers' entries under its own id over the sketch blue; faded lines are blended towards the
-  // background (line aspects ignore alpha). Applied in place like a body's, images included.
+  // A sketch's look: the layers' entries under its own id over the sketch blue (Tokens::sketchMuted while a sketch is
+  // edited: the others step back); faded lines are blended towards the background (line aspects ignore alpha). Applied in
+  // place like a body's, images and the dashed construction curves included.
   BodyLook sketchLook(const std::string& id) const;
   void applySketchLook(SketchWire& wire, const BodyLook& look);
+  void restyleSketches();  // every drawn sketch's look again (sketch mode entered or left)
   struct PreparedSketch { SketchStamp stamp; TopoDS_Shape shape; std::shared_ptr<BodyPrs> prs; std::vector<Handle(AIS_InteractiveObject)> backdrops; bool ready=false; };
   std::map<std::string,std::shared_ptr<PreparedSketch>> m_preparedSketches;
   std::string m_hiddenSketch;  // being edited: the editor draws it

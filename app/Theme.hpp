@@ -21,6 +21,8 @@ struct Tokens {
   // What a creation feature's preview does (an extrusion's operation): a new body (neutral), material joined to a body, the
   // volume a cut removes (drawn through the bodies it cuts), what an intersect keeps. Apart under deuteranopia too.
   QColor previewNew, previewJoin, previewCut, previewIntersect;
+  // The other sketches while one is edited: between the view's background and the sketch blue, so the edited one stands out.
+  QColor sketchMuted;
 };
 
 namespace theme {

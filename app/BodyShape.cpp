@@ -853,6 +853,14 @@ void BodyShape::syncPainted(bool uniform) {
   }
 }
 
+const Handle(Prs3d_LineAspect)& BodyShape::dashedAspect() {
+  if (m_dashed.IsNull()) {
+    const Handle(Prs3d_LineAspect)& wire = myDrawer->WireAspect();
+    m_dashed = new Prs3d_LineAspect(wire->Aspect()->Color(), Aspect_TOL_DASH, wire->Aspect()->Width());
+  }
+  return m_dashed;
+}
+
 void BodyShape::Compute(const Handle(PrsMgr_PresentationManager)& mgr, const Handle(Prs3d_Presentation)& prs, const Standard_Integer mode) {
   // The zoom refinement's arrays when there are some; everything else below only reads `shown`.
   const auto& shown = m_display && !m_display->triangles.IsNull() ? m_display : m_prs;
@@ -870,7 +878,10 @@ void BodyShape::Compute(const Handle(PrsMgr_PresentationManager)& mgr, const Han
     return;
   }
   if(m_prs && m_prs->triangles.IsNull() && (!m_prs->boundaries.IsNull() || !m_prs->loosePoints.IsNull())) {
-    if(!m_prs->boundaries.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->WireAspect()->Aspect());g->AddPrimitiveArray(m_prs->boundaries);}
+    if(!m_prs->dashedLines.IsNull()) {  // two line types (a sketch's construction curves)
+      if(!m_prs->solidLines.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->WireAspect()->Aspect());g->AddPrimitiveArray(m_prs->solidLines);}
+      auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(dashedAspect()->Aspect());g->AddPrimitiveArray(m_prs->dashedLines);
+    } else if(!m_prs->boundaries.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->WireAspect()->Aspect());g->AddPrimitiveArray(m_prs->boundaries);}
     if(!m_prs->loosePoints.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->PointAspect()->Aspect());g->AddPrimitiveArray(m_prs->loosePoints);}
     return;
   }

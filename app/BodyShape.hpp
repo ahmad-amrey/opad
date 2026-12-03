@@ -16,6 +16,7 @@ struct Edit;
 #include <Graphic3d_ArrayOfTriangles.hxx>
 #include <Graphic3d_ArrayOfPoints.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
+#include <Prs3d_LineAspect.hxx>
 #include <Quantity_Color.hxx>
 #include <StdSelect_BRepOwner.hxx>
 #include <Select3D_SensitiveEntity.hxx>
@@ -50,6 +51,9 @@ struct BodyPrs {
   // wireframe of a meshed body (UI-48).
   Handle(Graphic3d_ArrayOfSegments) freeEdges;
   Handle(Graphic3d_ArrayOfPoints) loosePoints;
+  // A line-only body drawn in two line types (a sketch: its construction curves dashed): set, these two are drawn in place
+  // of `boundaries`, the second in BodyShape::dashedAspect; `boundaries` keeps every line for the hover and the glows.
+  Handle(Graphic3d_ArrayOfSegments) solidLines, dashedLines;
   struct Circle {
     TopoDS_Shape edge;
     gp_Pnt center;
@@ -226,6 +230,10 @@ class BodyShape : public AIS_Shape {
   // Face colours are drawn through copies of the fill aspect, which SetTransparency and SynchronizeAspects never reach: they
   // take the body's look again here (its opacity; a ghost's colour too, `uniform`), before SynchronizeAspects (applyLook).
   void syncPainted(bool uniform);
+  // The line aspect BodyPrs::dashedLines are drawn in (made from the wire aspect, dashed, the first time it is asked for):
+  // recoloured in place with the wire aspect, then SynchronizeAspects.
+  const Handle(Prs3d_LineAspect)& dashedAspect();
+  const Handle(Prs3d_LineAspect)& dashedAspectMade() const { return m_dashed; }  // null until dashedAspect() made it
  protected:
   void Compute(const Handle(PrsMgr_PresentationManager)& mgr, const Handle(Prs3d_Presentation)& prs, const Standard_Integer mode) override;
   // Sub-shape modes: the stock owners are swapped for SubShapeOwner. The Edge and Vertex modes also hold the body's
@@ -239,6 +247,7 @@ class BodyShape : public AIS_Shape {
   std::vector<std::pair<Handle(Graphic3d_AspectFillArea3d), Quantity_Color>> m_painted;  // each face colour's aspect as drawn
   bool m_uniform = false;
   Handle(Graphic3d_AspectFillArea3d) paintedAspect(const Quantity_Color& color);
+  Handle(Prs3d_LineAspect) m_dashed;
   double m_rayBias=0;
   bool m_hiddenLine=false;
   Quantity_Color m_hiddenFace, m_hiddenEdge;
