@@ -5,6 +5,21 @@ notes when the version reaches `main` (docs/releasing.md). Changes merged into `
 `## [Unreleased]`, which each development build shows as its notes. Entries are written for the people using OPAD, not
 as a commit log.
 
+## [Unreleased]
+
+### Added
+- **Fillet and chamfer a whole face at once.** Fillet and Chamfer now take faces as well as edges: click a face and
+  all its sharp edges are rounded or bevelled, alongside any edges you pick. A face selected before you start the tool
+  is taken too. AI assistants can pass faces the same way.
+
+### Changed
+- **Previews of a changed body keep its own look.** While you set up a fillet, a cut or a join on a body that is
+  already there, the preview shows that body in its own colour and tints only the faces the feature adds, instead of
+  recolouring the whole body. New bodies are still previewed in the feature's colour.
+
+### Fixed
+- Orbiting from the Bottom view no longer flips the view upside down at the start of the drag.
+
 ## [0.11.0] - 2026-11-27
 
 OPAD now works with 3D scans: open the raw point cloud, line a scan up with the axes from fitted planes and axes, and

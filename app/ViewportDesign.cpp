@@ -21,6 +21,7 @@
 #include <Select3D_SensitiveEntity.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS.hxx>
+#include <TopExp_Explorer.hxx>
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -468,6 +469,7 @@ void Viewport::setPreviewPeek(bool on) {
   m_previewPeek = on;
   if (on) {
     for (const auto& p : m_previewBodies) m_ctx->Erase(p, Standard_False);
+    for (const auto& p : m_previewMarks) m_ctx->Erase(p, Standard_False);
     for (const auto& node : m_previewHidden) showOriginal(node);
   } else {
     const std::set<std::string> standing = std::exchange(m_previewHidden, {});
@@ -476,6 +478,7 @@ void Viewport::setPreviewPeek(bool on) {
       const auto mode = m_previewModes.find(p.get());
       m_ctx->Display(p, mode != m_previewModes.end() ? mode->second : int(AIS_Shaded), -1, Standard_False);
     }
+    for (const auto& p : m_previewMarks) m_ctx->Display(p, AIS_Shaded, -1, Standard_False);
   }
   applySelectionLayers();
   refreshSubHighlight();
@@ -496,14 +499,37 @@ void Viewport::setPreviewBodies(const std::vector<PreviewPart>& parts, const std
     ais->Attributes()->SetAutoTriangulation(Standard_False);  // the worker meshed it
     ais->SetMaterial(Graphic3d_NameOfMaterial_Plastified);
     const QColor role = part.tint.isValid() ? part.tint : m_tokens.sel;
-    QColor tint = role;
-    if (!node.empty()) {  // a changed body keeps its colour, leaning towards the preview tint
-      auto it = m_items.find(node);
-      if (it != m_items.end()) {
-        const auto& c = it->second.color;
-        tint = QColor::fromRgbF(static_cast<float>(c[0] * 0.6 + tint.redF() * 0.4), static_cast<float>(c[1] * 0.6 + tint.greenF() * 0.4), static_cast<float>(c[2] * 0.6 + tint.blueF() * 0.4));
+    // A body that exists already looks as it does in the view (its colour, opacity and edges): only the faces the feature
+    // added are tinted, over it (the same triangles, pulled forward by a polygon offset). New bodies are drawn in the tint.
+    const auto own = node.empty() || part.xray ? m_items.end() : m_items.find(node);
+    if (own != m_items.end()) {
+      BodyLook look = own->second.look;
+      look.layer = Graphic3d_ZLayerId_Default;  // not the selected layer it may be in
+      const QColor colour = QColor::fromRgbF(float(std::clamp(look.color[0], 0.0, 1.0)), float(std::clamp(look.color[1], 0.0, 1.0)), float(std::clamp(look.color[2], 0.0, 1.0)));
+      ais->SetColor(occ(colour));
+      if (look.opacity < 1.0) ais->SetTransparency(1.0 - look.opacity);
+      applyStyle(ais, &look);
+      showPreviewPart(ais, m_style == Style::Wireframe ? AIS_WireFrame : AIS_Shaded);
+      m_previewLooks.push_back({colour, false});
+      if (!part.marks.IsNull()) {
+        Handle(AIS_Shape) mark = part.marksPrs ? Handle(AIS_Shape)(new BodyShape(part.marks, part.marksPrs)) : new AIS_Shape(part.marks);
+        mark->Attributes()->SetAutoTriangulation(Standard_False);
+        mark->SetMaterial(Graphic3d_NameOfMaterial_Plastified);
+        mark->SetColor(occ(role));
+        mark->SetTransparency(0.3);
+        mark->SetPolygonOffsets(Aspect_POM_Fill, -1.0f, -2.0f);
+        mark->Attributes()->SetFaceBoundaryDraw(Standard_True);
+        mark->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(occ(role), Aspect_TOL_SOLID, 1.5));
+        m_ctx->Display(mark, AIS_Shaded, -1, Standard_False);
+        if (m_previewPeek) m_ctx->Erase(mark, Standard_False);
+        m_previewMarks.push_back(mark);
+        int faces = 0;
+        for (TopExp_Explorer f(part.marks, TopAbs_FACE); f.More(); f.Next()) ++faces;
+        m_previewMarkLooks.push_back({faces, role});
       }
+      continue;
     }
+    const QColor tint = role;
     ais->SetColor(occ(tint));
     // A lone face is a construction plane's sheet: see-through, it must not hide the model it cuts through.
     ais->SetTransparency(part.transparency >= 0 ? part.transparency : shape.ShapeType() == TopAbs_FACE ? 0.78 : 0.25);
@@ -583,7 +609,10 @@ void Viewport::clearPreviewBodies() {
   if (!m_previewMotion.empty()) setPreviewMotion({});
   if (m_previewBodies.empty() && m_previewHidden.empty()) return;
   for (const auto& p : m_previewBodies) m_ctx->Remove(p, Standard_False);
+  for (const auto& p : m_previewMarks) m_ctx->Remove(p, Standard_False);
   m_previewBodies.clear();
+  m_previewMarks.clear();
+  m_previewMarkLooks.clear();
   m_previewModes.clear();
   m_previewLooks.clear();
   for (const auto& node : m_previewHidden) showOriginal(node);  // shown already while Ctrl is held

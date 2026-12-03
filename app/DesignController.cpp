@@ -42,6 +42,7 @@
 #include "Units.hpp"
 #include "opad/canvas.hpp"
 #include "opad/design/sketch_geom.hpp"
+#include "opad/face_changes.hpp"
 #include "opad/geometry.hpp"
 #include "opad/mesh.hpp"
 
@@ -545,7 +546,9 @@ void DesignController::startFeature(const QString& kind) {
     const InputSpec* in = m_form->input(m_form->activeInput());
     const auto want = in ? filterFor(in->type) : Viewport::SelFilter::Body;
     const bool bodies = before.front().kind == opad::Ref::Kind::Body;
-    if (in && (in->type == "bodies" || in->type == "faces" || in->type == "edges") && want == m_filterBefore && bodies == (in->type == "bodies")) {
+    // Faces selected before Fillet or Chamfer are taken too (each stands for its edges).
+    const bool fits = want == m_filterBefore || (in && in->faces && m_filterBefore == Viewport::SelFilter::Face);
+    if (in && (in->type == "bodies" || in->type == "faces" || in->type == "edges") && fits && bodies == (in->type == "bodies")) {
       opad::json picks = opad::json::array();
       for (const auto& r : before) picks.push_back(pickToJson(r));
       const QString active = m_form->activeInput();
@@ -996,10 +999,12 @@ void DesignController::activateInput(const QString& name) {
   }
   if (m_placer->active()) m_placer->panelPicking(true);  // the box takes the clicks: no marker meanwhile
   const Viewport::SelFilter want = filterFor(in->type);
-  const bool roundFaces = in->type == "axis";  // a cylinder's, cone's or torus's face gives its axis (the guide's face click)
+  // An axis input: a cylinder's, cone's or torus's face gives its axis (the guide's face click). Fillet and chamfer: a face
+  // stands for its edges, picked beside them (an edge is nearer the pointer near a rim, so it wins there).
+  const Viewport::EdgeFaces roundFaces = in->type == "axis" ? Viewport::EdgeFaces::Round : in->faces ? Viewport::EdgeFaces::All : Viewport::EdgeFaces::None;
   showCandidatesFor(QString::fromStdString(in->type), in->planes);
   refreshRoute();
-  if (m_viewport->selectionFilter() != want || m_viewport->roundFacesPickable() != roundFaces) {
+  if (m_viewport->selectionFilter() != want || m_viewport->edgeFaces() != roundFaces) {
     m_activating = true;
     auto once = std::make_shared<QMetaObject::Connection>();
     *once = connect(m_viewport, &Viewport::filterApplied, this, [this, once] {
@@ -1559,6 +1564,8 @@ void DesignController::runPreview(bool commit, bool keep) {
   auto plan = std::make_shared<Plan>();
   auto anchors=std::make_shared<std::vector<DimensionHandle::Segment>>();
   auto meshes = std::make_shared<std::vector<std::shared_ptr<const BodyPrs>>>();  // per plan->changed entry
+  // Per plan->changed entry of a body that exists already: the faces the feature added (tinted over it in its own look).
+  auto marks = std::make_shared<std::vector<std::pair<TopoDS_Shape, std::shared_ptr<const BodyPrs>>>>();
   refreshPlanCopies();
   auto scene = m_planScene;
   auto doc = m_planDoc;
@@ -1574,7 +1581,7 @@ void DesignController::runPreview(bool commit, bool keep) {
   auto tool = std::make_shared<std::pair<std::string, Viewport::PreviewPart>>();
   auto motions = std::make_shared<std::vector<std::pair<std::string, gp_Trsf>>>();  // bodies drawn moved as they are
   m_form->setStatus(tr("Computing…"), false);
-  m_planJob = m_jobs->async(tr("Computing %1").arg(m_form->name()), [doc, scene, inputs, name, target, kind, editing, plan, anchors, meshes, symmetric, editResult, reach, construction, component, handles, tool, motions, alignSketch, sketchMotion](Progress p) {
+  m_planJob = m_jobs->async(tr("Computing %1").arg(m_form->name()), [doc, scene, inputs, name, target, kind, editing, plan, anchors, meshes, marks, symmetric, editResult, reach, construction, component, handles, tool, motions, alignSketch, sketchMotion](Progress p) {
     Reading reading;
     const opad::json hinted = hint_refs(*doc, *scene, inputs);
     if (kind != "extrude" && alignSketch.empty()) *handles = feature_handles(*doc, *scene, kind, hinted);  // the extrusion's comes with its result
@@ -1640,6 +1647,7 @@ void DesignController::runPreview(bool commit, bool keep) {
       } catch (const std::exception&) {  // not rigid: not drawn moved
       }
     meshes->resize(plan->changed.size());
+    marks->resize(plan->changed.size());
     for (size_t i = 0; i < plan->changed.size(); ++i) {  // the preview is displayed without meshing or walking meshes on the UI thread
       auto& c = plan->changed[i];
       if ((c.op == target || !alignSketch.empty()) && c.shape && !c.shape->IsNull()) {
@@ -1649,6 +1657,16 @@ void DesignController::runPreview(bool commit, bool keep) {
         const double defl = box.IsVoid() ? 0.1 : std::clamp(std::sqrt(box.SquareExtent()) * 0.002, 0.02, 2.0);
         BodyPrs::meshForDisplay(*c.shape, defl);
         (*meshes)[i] = BodyPrs::build(*c.shape, box, true);
+        if (scene->node(c.node)) try {  // the body as it was: what is new on it (its faces share the mesh just made)
+            const auto added = opad::new_surface_faces(opad::node_world_shape(*doc, *scene, c.node), *c.shape);
+            if (added.empty() || p.cancelled()) continue;
+            TopoDS_Compound faces;
+            BRep_Builder builder;
+            builder.MakeCompound(faces);
+            for (const auto& f : added) builder.Add(faces, f);
+            (*marks)[i] = {faces, BodyPrs::build(faces, box, true)};
+          } catch (const std::exception&) {  // not a solid it can read (a mesh): drawn without marks
+          }
       }
     }
     for (const auto& t : plan->tools) {
@@ -1694,7 +1712,7 @@ void DesignController::runPreview(bool commit, bool keep) {
         }
       }
     }
-  }, [this, serial, plan, stamp, inputs, target, commit, commitReady, anchors, meshes, symmetric, editResult, construction, handles, tool, motions, alignSketch, sketchMotion](bool ok, const QString& error) {
+  }, [this, serial, plan, stamp, inputs, target, commit, commitReady, anchors, meshes, marks, symmetric, editResult, construction, handles, tool, motions, alignSketch, sketchMotion](bool ok, const QString& error) {
     if (serial != m_planSerial || !m_featureOn) return;  // superseded
     m_planJob = nullptr;
     // A drag moved on while this plan ran: show this one, then plan the latest value.
@@ -1778,7 +1796,11 @@ void DesignController::runPreview(bool commit, bool keep) {
       const auto& c = plan->changed[i];
       if (c.op != target && alignSketch.empty()) continue;
       if (c.removed) hidden.push_back(c.node);
-      else if (c.shape && !c.shape->IsNull()) parts.push_back({m_doc->scene.node(c.node) ? c.node : std::string(), *c.shape, i < meshes->size() ? (*meshes)[i] : nullptr, tint});
+      else if (c.shape && !c.shape->IsNull()) {
+        Viewport::PreviewPart part{m_doc->scene.node(c.node) ? c.node : std::string(), *c.shape, i < meshes->size() ? (*meshes)[i] : nullptr, tint};
+        if (i < marks->size()) std::tie(part.marks, part.marksPrs) = (*marks)[i];
+        parts.push_back(part);
+      }
     }
     if (!tool->second.shape.IsNull()) {
       Viewport::PreviewPart cut = tool->second;

@@ -60,7 +60,9 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
+#include <Geom2d_Curve.hxx>
 #include <TopoDS.hxx>
+#include <gp_Pnt2d.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp_Circ.hxx>
@@ -128,6 +130,12 @@ InputSpec paired(InputSpec s, const char* other) {
 // P3); more can still be picked after clicking its box again.
 InputSpec advancing(InputSpec s) {
   s.advance = true;
+  return s;
+}
+
+// An edge input that also takes faces: a picked face stands for its sharp edges (fillet and chamfer, as Fusion does).
+InputSpec with_faces(InputSpec s) {
+  s.faces = true;
   return s;
 }
 
@@ -250,9 +258,10 @@ std::vector<FeatureSpec> build_specs() {
        in("cb_depth", "Counterbore depth", "length", "3 mm", "type=counterbore"), in("cs_diameter", "Countersink diameter", "length", "10 mm", "type=countersink"),
        in("cs_angle", "Countersink angle", "angle", "90 deg", "type=countersink"), in("direction", "Direction (default: into the material)", "axis", nullptr, "", true),
        in("flip", "Flip direction", "bool", false), pick("targets", "Bodies to drill", "bodies", 0, 0)});
-  add("fillet", "Fillet", "fillet", "modify", "Round edges.", {pick("edges", "Edges", "edges", 1, 0), in("radius", "Radius", "length", "2 mm")});
-  add("chamfer", "Chamfer", "chamfer", "modify", "Bevel edges.",
-      {pick("edges", "Edges", "edges", 1, 0), choice("type", "Type", {"equal", "two"}), in("distance", "Distance", "length", "2 mm"), in("distance2", "Second distance", "length", "2 mm", "type=two")});
+  add("fillet", "Fillet", "fillet", "modify", "Round edges; a picked face rounds all its edges.",
+      {with_faces(pick("edges", "Edges", "edges", 1, 0)), in("radius", "Radius", "length", "2 mm")});
+  add("chamfer", "Chamfer", "chamfer", "modify", "Bevel edges; a picked face bevels all its edges.",
+      {with_faces(pick("edges", "Edges", "edges", 1, 0)), choice("type", "Type", {"equal", "two"}), in("distance", "Distance", "length", "2 mm"), in("distance2", "Second distance", "length", "2 mm", "type=two")});
   add("shell", "Shell", "shell", "modify", "Hollow a body; the picked faces are removed and become openings.",
       {pick("faces", "Faces to remove", "faces", 0, 0), pick("bodies", "Bodies to hollow (no opening)", "bodies", 0, 0), in("thickness", "Thickness", "length", "1 mm"),
        choice("direction", "Direction", {"inside", "outside"})});
@@ -416,6 +425,7 @@ json feature_specs_json() {
       if (!i.choices.empty()) j["choices"] = i.choices;
       if (!i.show_if.empty()) j["show_if"] = i.show_if;
       if (!i.pairs_with.empty()) j["pairs_with"] = i.pairs_with;
+      if (i.faces) j["faces"] = true;
       if (i.optional) j["optional"] = true;
       if (i.type == "bodies" || i.type == "faces" || i.type == "edges" || i.type == "profiles" || i.type == "points") {
         j["min"] = i.min_count;
@@ -609,6 +619,47 @@ TopoDS_Shape same_in(const TopoDS_Shape& body, const TopoDS_Shape& sub) {
   for (TopExp_Explorer ex(body, sub.ShapeType()); ex.More(); ex.Next())
     if (ex.Current().IsPartner(sub) && same_place(ex.Current().Location().Transformation())) return ex.Current();
   throw Error("a referenced entity is not part of its body any more");
+}
+
+// A face's edges a fillet or chamfer can take (a picked face stands for them): each once, in the body's frame, without a
+// seam or degenerate edge, an edge on one face only, or one where its two faces meet tangentially (outward normals within
+// a degree of each other at a quarter, the middle and three quarters of it).
+std::vector<TopoDS_Edge> sharp_edges_of(const TopoDS_Shape& body, const TopoDS_Face& face) {
+  TopTools_IndexedDataMapOfShapeListOfShape faces_of;
+  TopExp::MapShapesAndUniqueAncestors(body, TopAbs_EDGE, TopAbs_FACE, faces_of);
+  auto normal = [](const TopoDS_Face& f, const TopoDS_Edge& e, double t, gp_Dir& out) {
+    double a = 0, b = 0;
+    const Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(e, f, a, b);
+    if (pc.IsNull()) return false;
+    const gp_Pnt2d uv = pc->Value(a + (b - a) * t);
+    gp_Pnt p;
+    gp_Vec du, dv;
+    BRepAdaptor_Surface(f, Standard_False).D1(uv.X(), uv.Y(), p, du, dv);
+    const gp_Vec n = du.Crossed(dv);
+    if (n.Magnitude() < 1e-12) return false;
+    out = gp_Dir(f.Orientation() == TopAbs_REVERSED ? n.Reversed() : n);
+    return true;
+  };
+  std::vector<TopoDS_Edge> out;
+  TopTools_IndexedMapOfShape seen;
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+    if (seen.Contains(e) || BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) continue;
+    seen.Add(e);
+    const int k = faces_of.FindIndex(e);
+    if (k == 0 || faces_of(k).Extent() != 2) continue;
+    const TopoDS_Face f1 = TopoDS::Face(faces_of(k).First()), f2 = TopoDS::Face(faces_of(k).Last());
+    bool sharp = false;
+    for (double t : {0.25, 0.5, 0.75}) {
+      gp_Dir n1, n2;
+      if (!normal(f1, e, t, n1) || !normal(f2, e, t, n2) || n1.Angle(n2) > M_PI / 180) {
+        sharp = true;
+        break;
+      }
+    }
+    if (sharp) out.push_back(TopoDS::Edge(same_in(body, e)));
+  }
+  return out;
 }
 
 struct Profiles {
@@ -2433,22 +2484,37 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
       how.r2 = ctx.length(in, "distance2");
       if (how.r2 <= 0) throw Error("the distance must be positive");
     }
-    // The edges per body, in pick order, each with the reference it is now ("<body>/edge/N") for the errors.
+    // The edges per body, in pick order, each with the reference it is now ("<body>/edge/N") for the errors. A picked face
+    // stands for its sharp edges (index -1 until an error names it): not a seam, an edge with no second face, or one where
+    // the faces meet tangentially (the kernel cannot blend it); an edge picked twice, or on two picked faces, counts once.
     std::vector<std::pair<std::string, std::vector<std::pair<TopoDS_Shape, int>>>> groups;
     for (const ResolvedRef& ref : ctx.resolve_all(in.value("edges", json()))) {
-      if (ref.sub.ShapeType() != TopAbs_EDGE) throw Error("pick edges");
+      const TopAbs_ShapeEnum type = ref.sub.ShapeType();
+      if (type != TopAbs_EDGE && type != TopAbs_FACE) throw Error("pick edges or faces");
       auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == ref.node; });
       if (it == groups.end()) it = groups.insert(groups.end(), {ref.node, {}});
-      it->second.push_back({ref.sub, ref.index});
+      auto add = [&](const TopoDS_Shape& e, int index) {
+        // By the edge itself: the references and the faces' edges carry their placed body's location as separate objects.
+        if (std::none_of(it->second.begin(), it->second.end(), [&](const auto& p) { return p.first.TShape() == e.TShape(); })) it->second.push_back({e, index});
+      };
+      if (type == TopAbs_EDGE) {
+        add(ref.sub, ref.index);
+        continue;
+      }
+      const TopoDS_Shape body = ctx.node_shape(ref.node);
+      const auto sharp = sharp_edges_of(body, TopoDS::Face(same_in(body, ref.sub)));
+      if (sharp.empty()) throw Error("face " + std::to_string(ref.index) + " of body " + ref.node + " has no sharp edge to " + (isFillet ? "fillet" : "chamfer") +
+                                     " (its edges meet the faces next to it tangentially)");
+      for (const auto& e : sharp) add(e, -1);
     }
-    if (groups.empty()) throw Error("pick edges");
+    if (groups.empty()) throw Error("pick edges or faces");
     const std::string size = isFillet ? "R" + mm_text(r) : mm_text(r) + " mm" + (how.two ? " x " + mm_text(how.r2) + " mm" : std::string());
     for (const auto& [node, picked] : groups) {
       ctx.check_cancel();
       const TopoDS_Shape body = ctx.node_shape(node);
       std::vector<TopoDS_Edge> edges;
       for (const auto& p : picked) edges.push_back(TopoDS::Edge(same_in(body, p.first)));
-      auto name_of = [&](size_t i) { return std::to_string(picked[i].second); };
+      auto name_of = [&](size_t i) { return std::to_string(picked[i].second >= 0 ? picked[i].second : subshape_index(body, edges[i])); };
       std::vector<TopoDS_Edge> faulty;  // the picked edges' contours the kernel could not blend together
       std::optional<TopoDS_Shape> result = blend_edges(body, edges, how, 1, nullptr, &faulty);
       // Together the blends can run into each other where one alone fits: one edge at a time on the last result.
@@ -3033,9 +3099,12 @@ json feature_handles(const Document& doc, const Scene& scene, const std::string&
       // On the first edge, half way along it, pointing out between its two faces: the way a bigger radius or distance eats
       // into them (the guide's arrow).
       const ResolvedRef r = first("edges");
-      if (r.sub.ShapeType() != TopAbs_EDGE) return handles;
+      if (r.sub.ShapeType() != TopAbs_EDGE && r.sub.ShapeType() != TopAbs_FACE) return handles;
       const TopoDS_Shape body = ctx.node_shape(r.node);
-      const TopoDS_Edge edge = TopoDS::Edge(same_in(body, r.sub));
+      TopoDS_Edge edge;
+      if (r.sub.ShapeType() == TopAbs_EDGE) edge = TopoDS::Edge(same_in(body, r.sub));
+      else if (const auto sharp = sharp_edges_of(body, TopoDS::Face(same_in(body, r.sub))); !sharp.empty()) edge = sharp.front();  // a face: its first edge taken
+      else return handles;
       TopTools_IndexedDataMapOfShapeListOfShape faces;
       TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, faces);
       if (!faces.Contains(edge)) return handles;

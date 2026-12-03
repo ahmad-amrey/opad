@@ -33,6 +33,7 @@
 #include "opad/design/sketch.hpp"
 #include "opad/design/sketch_geom.hpp"
 #include "opad/diff.hpp"
+#include "opad/face_changes.hpp"
 #include "opad/merge.hpp"
 #include "opad/geometry.hpp"
 #include "opad/mass.hpp"
@@ -527,6 +528,86 @@ TEST(revolve_hole_pattern_combine_split) {
   feature_cmd(plate, "remove", {{"bodies", json::array({body_ref(plate_body)})}});
   CHECK_EQ(resolve(plate).all_bodies().size(), n - 1);
   CHECK(resolve(plate).unresolved.empty());
+}
+
+// Fillet and chamfer take faces in their edge input: a face stands for its sharp edges, deduplicated with edges picked
+// beside it, so the top face alone, its four edges, and the face with one of them blend the same; the preview's marks
+// (new_surface_faces) are the rounds, not the trimmed flat faces; a face without a sharp edge (a sphere) is refused.
+TEST(fillet_and_chamfer_take_a_face_for_its_edges) {
+  struct Box {
+    Document doc = Document::create();
+    std::string body;
+    json top, edges = json::array();
+  };
+  auto make = [] {
+    Box b;
+    feature_cmd(b.doc, "box", {{"length", "40 mm"}, {"width", "30 mm"}, {"height", "20 mm"}, {"centered", false}});
+    const Scene s = resolve(b.doc);
+    b.body = s.all_bodies().front();
+    const TopoDS_Shape shape = node_world_shape(b.doc, s, b.body);
+    for (int i = 0; i < subshape_count(shape, Ref::Kind::Face); ++i) {
+      Ref r;
+      r.body = b.body;
+      r.kind = Ref::Kind::Face;
+      r.index = i;
+      const json info = inspect_ref(b.doc, s, r);
+      if (info.contains("center") && std::fabs(info["center"][2].get<double>() - 20) < 1e-9) b.top = make_ref(b.doc, s, r);
+    }
+    for (int i = 0; i < subshape_count(shape, Ref::Kind::Edge); ++i) {
+      Ref r;
+      r.body = b.body;
+      r.kind = Ref::Kind::Edge;
+      r.index = i;
+      const json info = inspect_ref(b.doc, s, r);
+      const json c = info.contains("center") ? info["center"] : info["bbox"]["center"];
+      if (std::fabs(c[2].get<double>() - 20) < 1e-9) b.edges.push_back(make_ref(b.doc, s, r));
+    }
+    return b;
+  };
+  for (const std::string kind : {"fillet", "chamfer"}) {
+    const json size = kind == "fillet" ? json{{"radius", "3 mm"}} : json{{"distance", "3 mm"}};
+    auto blend = [&](Box& b, const json& picks) {
+      json in = size;
+      in["edges"] = picks;
+      feature_cmd(b.doc, kind, in);
+      return total_volume(b.doc);
+    };
+    Box by_face = make(), by_edges = make(), both = make();
+    CHECK(by_face.top.is_object());
+    CHECK_EQ(by_edges.edges.size(), size_t(4));
+    const double face = blend(by_face, json::array({by_face.top}));
+    const double edges = blend(by_edges, by_edges.edges);
+    const double mixed = blend(both, json::array({both.edges[0], both.top, both.edges[0]}));
+    CHECK(face < 40 * 30 * 20 - 1);
+    CHECK_NEAR(face, edges, 1e-6);
+    CHECK_NEAR(mixed, edges, 1e-6);
+    // The marks a preview draws: the blends' faces, none of the flat faces they trimmed.
+    const Box plain = make();
+    const Scene before = resolve(plain.doc), after = resolve(by_face.doc);
+    const auto added = new_surface_faces(node_world_shape(plain.doc, before, plain.body), node_world_shape(by_face.doc, after, by_face.body));
+    CHECK_EQ(added.size(), size_t(4));
+    for (const auto& f : added)
+      CHECK(BRepAdaptor_Surface(f).GetType() == (kind == "fillet" ? GeomAbs_Cylinder : GeomAbs_Plane));
+    CHECK(new_surface_faces(node_world_shape(by_face.doc, after, by_face.body), node_world_shape(by_face.doc, after, by_face.body)).empty());
+  }
+  // The edge input says it takes faces (the agent schema and the panel's picking follow from it).
+  for (const auto& spec : feature_specs())
+    if (spec.kind == "fillet" || spec.kind == "chamfer") CHECK(spec.inputs.front().name == "edges" && spec.inputs.front().faces);
+  // A sphere's one face has no sharp edge (a seam and two poles): refused, naming the face.
+  Document sphere = Document::create();
+  feature_cmd(sphere, "sphere", {{"diameter", "20 mm"}});
+  const Scene s = resolve(sphere);
+  Ref r;
+  r.body = s.all_bodies().front();
+  r.kind = Ref::Kind::Face;
+  r.index = 0;
+  bool refused = false;
+  try {
+    feature_cmd(sphere, "fillet", {{"edges", json::array({make_ref(sphere, s, r)})}, {"radius", "1 mm"}});
+  } catch (const std::exception& e) {
+    refused = std::string(e.what()).find("no sharp edge") != std::string::npos;
+  }
+  CHECK(refused);
 }
 
 TEST(construction_sweep_loft_pipe) {
