@@ -1,5 +1,8 @@
 // OPAD_BENCH_SKETCH_DIMNAMES=<prefix> (tools/bench_cases/sketch.py, case sketch-dimnames), through the view's own mouse and
 // key events:
+//  - With no box open, a dimension under the pointer or selected shows its name, muted, after its value (the pointer on
+//    that name keeps the hover), its tip names it ("Distance dimension d3: 40 mm"); off it and unselected, the name goes.
+//    The open box shows its own dimension's name at its left.
 //  - A double-click on a dimension's value opens its box; while it is open every other dimension shows its name (d<id>)
 //    beside its value. A click on another dimension puts that name into the box at the caret (over the selected value),
 //    the box stays open, typing goes on; Enter keeps it as an expression, the label then carries a small "fx" and the
@@ -10,6 +13,7 @@
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QTimer>
@@ -90,9 +94,36 @@ void SketchEditor::benchDimNames() {
     QApplication::setActiveWindow(m_viewport->window());
     setTool("select");
     check(!shows(widthName) && !shows("fx"), "no names and no fx while no value box is open");
+
+    // Hovered or selected: its name, muted; the tip names it too.
+    const QPoint empty = at(45, 15);
+    mouse(QEvent::MouseMove, label(width), Qt::NoButton, Qt::NoButton);
+    check(m_hover.kind == Hit::Dimension && m_hover.id == width && shows(widthName) && !shows(otherName),
+          QString("hovering a dimension's value shows its name (%1)").arg(overlayTexts().join(" | ")));
+    const QString tipLine = constraintTip(width).split(QChar(10)).value(0);
+    check(tipLine.contains(widthName), "its tip names it: " + tipLine);
+    {
+      QFont f(theme::ui().family());
+      f.setPixelSize(13);
+      const SkConstraint* k = m_sk.constraint(width);
+      mouse(QEvent::MouseMove, label(width) + QPoint(int(QFontMetricsF(f).horizontalAdvance(k ? dimensionText(*k, false) : QString()) / 2) + 14, 0), Qt::NoButton, Qt::NoButton);
+    }
+    check(m_hover.kind == Hit::Dimension && m_hover.id == width && shows(widthName), "the pointer on the name keeps the hover and the name");
+    mouse(QEvent::MouseMove, empty, Qt::NoButton, Qt::NoButton);
+    check(m_hover.kind != Hit::Dimension && !shows(widthName), "off it, the name goes");
+    click(label(other));
+    mouse(QEvent::MouseMove, empty, Qt::NoButton, Qt::NoButton);
+    check(selected() == std::vector<int>{other} && shows(otherName) && !shows(widthName), QString("a selected dimension keeps its name shown (%1)").arg(overlayTexts().join(" | ")));
+    click(empty);
+    check(selected().empty() && !shows(otherName), "unselected, it goes");
+
     doubleClick(label(other));
     const bool open = m_dimEdit && m_dimEdit->isVisible() && m_dimEditing == other;
     check(open, "a double-click on a dimension's value opens its box");
+    {
+      const QLabel* own = m_dimEdit ? m_dimEdit->findChild<QLabel*>("sketchDimensionName") : nullptr;
+      check(own && own->isVisible() && own->text() == otherName, "the box shows its own dimension's name: " + (own ? own->text() : QString("none")));
+    }
     check(shows(widthName) && shows(measuredName) && !shows(otherName), QString("the box open, the other dimensions show their names (%1)").arg(overlayTexts().join(" | ")));
     if (!prefix.isEmpty()) m_viewport->grabImage().save(prefix + ".names.png");
     click(label(width));

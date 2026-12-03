@@ -21,6 +21,7 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QScopeGuard>
+#include <QLabel>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QSettings>
@@ -884,6 +885,10 @@ void SketchEditor::editDimension(int id, bool fresh) {
     m_dimEdit->setToolTip(tr("Type a value or an expression · click another dimension to use its name · Enter applies · Esc keeps the measured value"));
     connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; fitDimensionBox(); });
     connect(m_dimEdit, &QLineEdit::returnPressed, this, [this] { m_options["expression"] = m_dimEdit->text(); commitDimensionEdit(); });
+    // Its own name (d3) at the box's left, small and muted: what other values call the one being typed.
+    auto* name = new QLabel(m_dimEdit);
+    name->setObjectName("sketchDimensionName");
+    name->setAttribute(Qt::WA_TransparentForMouseEvents);
   }
   if (m_tool != "dimension") setTool("dimension");
 
@@ -904,6 +909,13 @@ void SketchEditor::editDimension(int id, bool fresh) {
   m_dimEdit->setStyleSheet(QString("#sketchDimensionValue { background: %1; color: %2; border: 1px solid %3; border-radius: 4px; padding: 1px 6px; selection-background-color: %4; }")
                                .arg(theme::css(t.bg2), theme::css(t.fg), theme::css(t.sel), theme::css(t.selbg)));
   m_dimEdit->setFont(theme::ui(13));
+  if (auto* name = m_dimEdit->findChild<QLabel*>("sketchDimensionName")) {
+    name->setText(dimensionName(*c));
+    name->setFont(theme::ui(11));
+    name->setStyleSheet(QString("color: %1; background: transparent;").arg(theme::css(t.fg3)));
+    name->adjustSize();
+    m_dimEdit->setTextMargins(name->width() + 2, 0, name->width() + 2, 0);  // both sides: the typed text stays centred
+  }
   fitDimensionBox();
   m_dimEdit->show();
   m_dimEdit->raise();
@@ -915,13 +927,20 @@ void SketchEditor::editDimension(int id, bool fresh) {
 void SketchEditor::fitDimensionBox() {
   const SkConstraint* c = m_dimEdit ? m_sk.constraint(m_dimEditing) : nullptr;
   if (!c) return;
-  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(m_dimEdit->text() + "    ") + 16, 90, 260));
+  QLabel* name = m_dimEdit->findChild<QLabel*>("sketchDimensionName");
+  const int margins = m_dimEdit->textMargins().left() + m_dimEdit->textMargins().right();
+  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(m_dimEdit->text() + "    ") + 16 + margins, 90, 260 + margins));
   m_dimEdit->adjustSize();
+  if (name) name->move(7, (m_dimEdit->height() - name->height()) / 2);
   double lu, lv;
   labelPosition(*c, lu, lv);
   const QPoint at = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
   m_dimEdit->move(std::clamp(at.x() - m_dimEdit->width() / 2, 0, std::max(0, m_viewport->width() - m_dimEdit->width())),
                   std::clamp(at.y() - m_dimEdit->height() / 2, 0, std::max(0, m_viewport->height() - m_dimEdit->height())));
+}
+
+bool SketchEditor::nameShown(int id) const {
+  return id && ((m_hover.kind == Hit::Dimension && m_hover.id == id) || std::find(m_sel.begin(), m_sel.end(), id) != m_sel.end());
 }
 
 bool SketchEditor::dimensionBoxOpen() const {

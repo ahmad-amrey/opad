@@ -644,9 +644,10 @@ SketchEditor::Hit SketchEditor::hitTest(double u, double v) const {
 SketchEditor::Hit SketchEditor::constraintAt(double u, double v) const {
   if (!m_geometry || m_geometryJob) return {};
   const double t = tol();
-  // While a value box is open the name drawn after each value (rebuild) is part of its label: a click there inserts it.
+  // The name drawn after a value (rebuild: every value while a value box is open, else a selected or hovered one's) is part
+  // of its label: a click there inserts it into the box, and the hover stays on the label while the pointer is over it.
   const bool naming = dimensionBoxOpen();
-  const QPoint pointer = naming ? m_viewport->widgetPoint(m_frame.to_world(u, v)) : QPoint();
+  const QPoint pointer = m_viewport->widgetPoint(m_frame.to_world(u, v));
   const QFontMetricsF value([] { QFont f(theme::ui().family()); f.setPixelSize(13); return f; }());
   const QFontMetricsF name([] { QFont f(theme::ui().family()); f.setPixelSize(11); return f; }());
   for (const auto& c : m_sk.constraints) {
@@ -654,7 +655,7 @@ SketchEditor::Hit SketchEditor::constraintAt(double u, double v) const {
     double lu, lv;
     labelPosition(c, lu, lv);
     if (std::fabs(lu - u) < 3.5 * t && std::fabs(lv - v) < 1.4 * t) return {Hit::Dimension, c.id};
-    if (naming && c.id != m_dimEditing) {
+    if (naming ? c.id != m_dimEditing : nameShown(c.id)) {
       const QPoint label = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
       const double dx = pointer.x() - label.x(), from = value.horizontalAdvance(dimensionText(c, false)) / 2;
       if (std::abs(pointer.y() - label.y()) < 10 && dx > from && dx < from + 10 + name.horizontalAdvance(dimensionName(c))) return {Hit::Dimension, c.id};
@@ -2047,6 +2048,8 @@ void SketchEditor::rebuild() {
     const double half = labelMetrics.horizontalAdvance(value) / 2 + 5;
     if (expressionDriven(c)) d.texts.push_back({W(lu, lv), QStringLiteral("fx"), col, false, 10, true, -half});
     if (naming && c.id) d.texts.push_back({W(lu, lv), dimensionName(c), t.candidate, true, 11, false, half});
+    // Selected or under the pointer, with no box open: its name, small and muted (what another value can refer to).
+    else if (!pending && nameShown(c.id)) d.texts.push_back({W(lu, lv), dimensionName(c), t.fg3, true, 11, false, half});
   };
   for (const auto& c : m_sk.constraints)
     if (c.is_dimension()) dimension(c, false);

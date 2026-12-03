@@ -396,6 +396,7 @@ class SketchEditor : public QObject, public SketchInput {
   void placeDimension(double u, double v);
   void editDimension(int id, bool fresh);
   void commitDimensionEdit();
+  bool nameShown(int id) const;      // a selected or hovered dimension draws its name (d3) after its value
   bool dimensionBoxOpen() const;     // a dimension's value box waits for its value (placed, or double-clicked)
   void insertDimensionName(int id);  // a click on another dimension while the box is open: its name at the caret
   void fitDimensionBox();            // the box as wide as its text, centred on its dimension's label

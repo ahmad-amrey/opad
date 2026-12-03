@@ -211,6 +211,7 @@
  "Choose where to save the file": "اختر مكان حفظ الملف",
  "Apply to export the sketch": "طبّق لتصدير الرسم",
  "%1: %2": "%1: %2",
+ "%1 %2: %3": "%1 %2: %3",
  "Choose a tool": "اختر أداة",
  "Point %1": "نقطة %1",
  "Line %1": "خط %1",
