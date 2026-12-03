@@ -16,6 +16,12 @@ as a commit log.
 - **The sketch you edit stands out.** While a sketch is open for editing, the other sketches in the view are drawn in a
   quieter colour, and they get their own colour back when you finish. Construction lines stay dashed after you leave the
   sketch, so they no longer look like the curves a feature uses.
+- **Lasso selection in sketches.** Set *Selection window* to *Lasso* in the sketch panel and drag a freehand loop
+  round the curves you want; as with the box, dragging rightwards takes what lies wholly inside, leftwards what it
+  touches. The box now reads its direction on screen, so it behaves the same when you look at a sketch from below.
+- **Mirror in a sketch can make a plain copy or flip the original.** Its new *Result* choice keeps today's copy held
+  symmetric, makes a copy with nothing tying it, or turns the selected curves over in place. AI assistants get the same
+  choice (`sketch_tool` mirror with `result` and a mirror line `axis`).
 
 ## [0.11.0] - 2026-11-27
 

@@ -1433,19 +1433,17 @@ bool SketchEditor::dropTarget(int dragged, double u, double v, double& x, double
 // ---------------------------------------------------------------- mirror
 void SketchEditor::mirrorSelection(int axisLine) {
   std::vector<int> sources;for(int id:m_sel)if(id!=axisLine && m_sk.entity(id))sources.push_back(id);
-  const QString base=option("mirrorAxis","picked");
-  runSketchEdit(tr("Mirror"),[sources,axisLine,base](Sketch& sk) {
-    int axis=axisLine;
-    if(!axis) {const int a=sk.add_point(0,0,true),b=sk.add_point(base=="y"?0:1,base=="y"?1:0,true);axis=sk.add_line(a,b,true);sk.entity(axis)->fixed=true;}
-    const auto* line=sk.entity(axis);if(!line || line->type!=ET::Line)throw opad::Error("pick a mirror line");
-    const auto a=*sk.point(line->p[0]),b=*sk.point(line->p[1]);SketchTransform t;t.mirror=true;t.angle=2*std::atan2(b.y-a.y,b.x-a.x);t.cx=a.x;t.cy=a.y;
-    const auto copies=transform_entities(sk,sources,t,true);std::set<std::pair<int,int>> points;
-    for(size_t i=0;i<sources.size();++i) {const auto source=*sk.entity(sources[i]),copy=*sk.entity(copies[i]);
-      for(size_t k=0;k<source.p.size();++k)points.insert({source.p[k],copy.p[source.type==ET::Arc&&k>0?3-k:k]});
-      if(source.type==ET::Circle)sk.add_constraint(CT::Equal,{source.id,copy.id});
-    }
-    for(auto [a,b]:points)sk.add_constraint(CT::Symmetric,{a,b,axis});
-  });
+  // The X or Y axis (no line picked): a symmetric copy names a fixed construction line made along it.
+  SketchTransform t;t.angle=option("mirrorAxis","picked")=="y"?M_PI:0;
+  const MirrorResult result=mirrorResult();
+  runSketchEdit(tr("Mirror"),[sources,axisLine,t,result](Sketch& sk){mirror_entities(sk,sources,axisLine,t,result);});
+}
+
+// The mirror's outcome (the panel's Result): a symmetric copy (the default), a plain copy, or the curves flipped in place.
+// Remembered across sketches and sessions.
+MirrorResult SketchEditor::mirrorResult() const {
+  const QString id=option("mirrorResult",QSettings().value("sketch/mirrorResult","symmetric").toString());
+  return id=="copy"?MirrorResult::Copy:id=="flip"?MirrorResult::Flip:MirrorResult::Symmetric;
 }
 
 // ---------------------------------------------------------------- offset, project

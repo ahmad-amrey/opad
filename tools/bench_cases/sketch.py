@@ -60,6 +60,10 @@ CASES = [
     # The scene's sketches around sketch mode (SketchDisplayBench.cpp): editing one draws the others muted, leaving brings the
     # sketch blue back; a construction line is drawn dashed outside sketch mode too, apart from the solid curves.
     ("sketch-display", "empty", {"OPAD_BENCH_SKETCH_DISPLAY": "{prefix}"}),
+    # Selection window = Lasso: rightwards first takes what lies wholly inside the freehand path, leftwards what it touches; a
+    # box read on screen (seen from below, rightwards in u is a crossing); Mirror's Result: symmetric copy, plain copy, flip
+    # (the rigid group along) (SketchLassoMirrorBench.cpp).
+    ("sketch-lasso", "empty", {"OPAD_BENCH_SKETCH_LASSO": "{prefix}"}),
     # A constraint added through the tool (Coincident: a short line's end onto a profile's bottom edge) and a dimension
     # typed in its box move only what they name and what must follow (SolveOptions::moves, SketchMovementBench.cpp).
     ("sketch-movement", "empty", {"OPAD_BENCH_SKETCH_MOVEMENT": "{prefix}"}),

@@ -38,3 +38,4 @@ OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_CHAINDIM, sketchChainDim, benchChainDim)    
 OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_DIMNAMES, sketchDimNames, benchDimNames)           // a click names a dimension in the value box, fx
 OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_FILLET, sketchFillet, benchFillet)                 // fillets on a drawing-like profile
 OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_MOVEMENT, sketchMovement, benchMovement)           // least movement
+OPAD_SKETCH_BENCH(OPAD_BENCH_SKETCH_LASSO, sketchLasso, benchLassoMirror)              // lasso and box windows, mirror outcomes

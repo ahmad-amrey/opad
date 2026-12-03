@@ -473,5 +473,13 @@
  "Sketch fillet: no fillet fits this corner; the curves are too short": "تدوير زاوية الرسم: لا يتسع هذا الركن لأي تقويس؛ المنحنيات أقصر من اللازم",
  "Type a value or an expression · click another dimension to use its name · Enter applies · Esc keeps the measured value": "اكتب قيمة أو تعبيرًا · انقر بُعدًا آخر لاستخدام اسمه · Enter يطبّق · Esc يُبقي القيمة المقاسة",
  "%1 is a reference dimension: it only measures, so it cannot drive another": "%1 بُعد مرجعي: يقيس فقط، فلا يمكنه أن يتحكم في بُعد آخر",
- "%1 inserted · Enter applies": "أُدرج %1 · Enter يطبّق"
+ "%1 inserted · Enter applies": "أُدرج %1 · Enter يطبّق",
+ "Copy, kept symmetric": "نسخة تبقى متماثلة",
+ "Plain copy": "نسخة عادية",
+ "Flip the original": "قلب الأصل",
+ "Selection window": "نافذة التحديد",
+ "Drag on empty space: rightwards selects what lies wholly inside, leftwards what it touches.": "اسحب على مساحة فارغة: نحو اليمين يحدد ما يقع داخلها كليًا، ونحو اليسار ما تلمسه.",
+ "pick a line to mirror about": "اختر خطًا للانعكاس حوله",
+ "the mirror line has no length": "خط الانعكاس بلا طول",
+ "select curves to mirror": "حدد منحنيات لعكسها"
 }

@@ -2473,8 +2473,8 @@
    "id": "sketch.select",
    "title": "Select",
    "summary": "Selects, drags and edits sketch geometry; double-click a dimension to change it.",
-   "details": "Dragging moves geometry while the constraints keep holding. {fixed:del} deletes the selection and Construction ({key:sketch.construction}) makes it construction geometry.",
-   "keywords": ["pick", "drag", "edit", "pointer"],
+   "details": "Dragging moves geometry while the constraints keep holding; a drag on empty space draws a box or, with Selection window set to Lasso in the panel, a freehand lasso: rightwards it selects what lies wholly inside, leftwards what it touches. {fixed:del} deletes the selection and Construction ({key:sketch.construction}) makes it construction geometry.",
+   "keywords": ["pick", "drag", "edit", "pointer", "lasso", "window", "box select"],
    "requires": "Only while a sketch is open: start one with New sketch."
   },
   {
@@ -2835,8 +2835,8 @@
    "id": "sketch.mirror",
    "title": "Mirror",
    "summary": "Mirrors curves about a line.",
-   "details": "Select the curves to mirror (click or drag a window), press {fixed:enter}, click the mirror line and press {fixed:enter} again. The copies get symmetric constraints, so they follow the originals.",
-   "keywords": ["symmetry", "reflect", "flip"],
+   "details": "Select the curves to mirror (click or drag a window), press {fixed:enter}, click the mirror line and press {fixed:enter} again. Result in the panel says what it makes: a copy kept symmetric (symmetric constraints, so it follows the originals), a plain copy with nothing tying it, or the original flipped in place.",
+   "keywords": ["symmetry", "reflect", "flip", "plain copy"],
    "requires": "Only while a sketch is open: start one with New sketch."
   },
   {

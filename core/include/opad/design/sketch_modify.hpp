@@ -18,6 +18,13 @@ struct SketchTransform {
 };
 // Moved in place (not a copy), the curves take the whole of every rigid group they belong to (rigid_closure).
 std::vector<int> transform_entities(Sketch& sk,const std::vector<int>& ids,const SketchTransform& transform,bool copy);
+// Mirror: about the line `axis` (a line of the sketch), or with axis 0 about the line through (t.cx, t.cy) whose angle is
+// half of t.angle (t's other fields are ignored). Copy: new curves, nothing ties them; Symmetric: the copy held to the
+// originals by Symmetric constraints on their point pairs (Equal on circles) about the axis (with axis 0 a fixed
+// construction line is made for it); Flip: the curves themselves are reflected (their rigid groups along). The axis line is
+// never mirrored. Returns the copies (Flip: the curves moved).
+enum class MirrorResult { Copy, Symmetric, Flip };
+std::vector<int> mirror_entities(Sketch& sk,const std::vector<int>& ids,int axis,SketchTransform t,MirrorResult result);
 // The ids with every point and curve of each Rigid constraint that names one of them, until nothing more joins.
 std::vector<int> rigid_closure(const Sketch& sk,const std::vector<int>& ids);
 // Align (the sketch's Modify > Align): turns the curves `ids` (and their rigid groups) as one about `pivot`, an end of the
