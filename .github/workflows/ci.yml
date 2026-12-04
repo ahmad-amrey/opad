@@ -352,7 +352,7 @@ jobs:
           submodules: true  # third_party/libredwg (DWG); not its own nested submodules
       # The runner's MSYS2 in C:\msys64, where the presets expect it. UCRT64, not MINGW64: MSYS2 is retiring MINGW64 and
       # ships the static Qt only for UCRT64 and CLANG64 now (presets windows-static-ucrt64 / windows-single-ucrt64).
-      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           release: false
@@ -362,13 +362,13 @@ jobs:
         run: echo "version=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
       - name: Restore the static OCCT
         id: deps
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/windows-static-ucrt64/occt/install
           key: occt-static-windows-ucrt64-gcc${{ steps.gcc.outputs.version }}-${{ hashFiles('cmake/occt_static.cmake', 'cmake/occt_source.cmake') }}
       - name: Restore ccache
         id: ccache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-windows-${{ github.sha }}
@@ -378,7 +378,7 @@ jobs:
       # Saved now, whatever the steps after it do: a failing test must not throw away what the configure built.
       - name: Save the static OCCT
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/windows-static-ucrt64/occt/install
           key: ${{ steps.deps.outputs.cache-primary-key }}
@@ -464,7 +464,7 @@ jobs:
           Write-Host "Per-user install, update and uninstall OK; settings kept."
       - name: Save ccache
         if: always() && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
@@ -527,13 +527,13 @@ jobs:
         run: echo "version=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
       - name: Restore OCCT
         id: deps
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/occt/install
           key: occt-linux-gcc${{ steps.gcc.outputs.version }}-${{ hashFiles('cmake/occt_bundled.cmake', 'cmake/occt_source.cmake') }}
       - name: Restore ccache
         id: ccache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-linux-${{ github.sha }}
@@ -543,7 +543,7 @@ jobs:
       # Saved now, whatever the steps after it do: a failing test must not throw away what the configure built.
       - name: Save OCCT
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/occt/install
           key: ${{ steps.deps.outputs.cache-primary-key }}
@@ -583,7 +583,7 @@ jobs:
           echo "Install, update and removal OK; settings kept."
       - name: Save ccache
         if: always() && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
@@ -639,7 +639,7 @@ jobs:
         run: echo "version=$(clang -dumpversion)" >> "$GITHUB_OUTPUT"
       - name: Restore the simulation engines
         id: deps
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/macos/eigen
@@ -648,7 +648,7 @@ jobs:
           key: sim-engines-macos-clang${{ steps.cc.outputs.version }}-${{ hashFiles('cmake/sim_engines.cmake') }}
       - name: Restore ccache
         id: ccache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-macos-${{ github.sha }}
@@ -658,7 +658,7 @@ jobs:
       # Saved now, whatever the steps after it do: a failing test must not throw away what the configure built.
       - name: Save the simulation engines
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/macos/eigen
@@ -702,7 +702,7 @@ jobs:
           hdiutil detach /tmp/opad-dmg
       - name: Save ccache
         if: always() && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
@@ -977,18 +977,18 @@ jobs:
           rm -rf handover
       - id: has
         if: steps.unpacked.outcome == 'success'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/windows-static-ucrt64/occt/install
           key: ${{ steps.unpacked.outputs.deps }}
           lookup-only: true
       - if: steps.unpacked.outcome == 'success' && steps.has.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/windows-static-ucrt64/occt/install
           key: ${{ steps.unpacked.outputs.deps }}
       - if: steps.unpacked.outcome == 'success'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-windows-${{ github.sha }}
@@ -998,7 +998,7 @@ jobs:
         with:
           submodules: true
       - if: steps.unpacked.outcome != 'success'
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           release: false
@@ -1009,7 +1009,7 @@ jobs:
         run: echo "version=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
       - id: deps
         if: steps.unpacked.outcome != 'success'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/windows-static-ucrt64/occt/install
           key: occt-static-windows-ucrt64-gcc${{ steps.gcc.outputs.version }}-${{ hashFiles('cmake/occt_static.cmake', 'cmake/occt_source.cmake') }}
@@ -1017,7 +1017,7 @@ jobs:
       - if: steps.unpacked.outcome != 'success' && steps.deps.outputs.cache-hit != 'true'
         run: cmake --preset windows-static-ucrt64
       - if: steps.unpacked.outcome != 'success' && steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/windows-static-ucrt64/occt/install
           key: ${{ steps.deps.outputs.cache-primary-key }}
@@ -1055,18 +1055,18 @@ jobs:
           rm -rf handover
       - id: has
         if: steps.unpacked.outcome == 'success'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/occt/install
           key: ${{ steps.unpacked.outputs.deps }}
           lookup-only: true
       - if: steps.unpacked.outcome == 'success' && steps.has.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/occt/install
           key: ${{ steps.unpacked.outputs.deps }}
       - if: steps.unpacked.outcome == 'success'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-linux-${{ github.sha }}
@@ -1080,7 +1080,7 @@ jobs:
         run: echo "version=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
       - id: deps
         if: steps.unpacked.outcome != 'success'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/occt/install
           key: occt-linux-gcc${{ steps.gcc.outputs.version }}-${{ hashFiles('cmake/occt_bundled.cmake', 'cmake/occt_source.cmake') }}
@@ -1091,7 +1091,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends $APT_PACKAGES
           cmake --preset linux $LINUX_CONFIGURE
       - if: steps.unpacked.outcome != 'success' && steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/linux/occt/install
           key: ${{ steps.deps.outputs.cache-primary-key }}
@@ -1131,7 +1131,7 @@ jobs:
           rm -rf handover
       - id: has
         if: steps.unpacked.outcome == 'success'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/macos/eigen
@@ -1140,7 +1140,7 @@ jobs:
           key: ${{ steps.unpacked.outputs.deps }}
           lookup-only: true
       - if: steps.unpacked.outcome == 'success' && steps.has.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/macos/eigen
@@ -1148,7 +1148,7 @@ jobs:
             build/macos/netgen/install
           key: ${{ steps.unpacked.outputs.deps }}
       - if: steps.unpacked.outcome == 'success'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-macos-${{ github.sha }}
@@ -1162,7 +1162,7 @@ jobs:
         run: echo "version=$(clang -dumpversion)" >> "$GITHUB_OUTPUT"
       - id: deps
         if: steps.unpacked.outcome != 'success'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/macos/eigen
@@ -1175,7 +1175,7 @@ jobs:
           brew install $BREW_PACKAGES
           cmake --preset macos
       - if: steps.unpacked.outcome != 'success' && steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/macos/eigen

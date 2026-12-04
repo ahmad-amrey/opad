@@ -98,7 +98,7 @@ jobs:
             calculix-macos-arm64) brew install bash gcc arpack openblas ninja ;;
           esac
       - if: matrix.key == 'calculix-windows-x64'
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           # UCRT64: MSYS2 dropped ARPACK from MINGW64 (2026-12). ccx.exe then needs KERNEL32 and the Universal C Runtime
           # (api-ms-win-crt-*, part of Windows 10 and later), as OPAD's own Windows build does.
@@ -112,7 +112,7 @@ jobs:
       # dev's, which every pull request can read); the key is the recipe's hash, so an unchanged recipe saves nothing new.
       - name: Restore the compiler cache
         if: matrix.id == 'openfoam'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           key: ccache-${{ matrix.key }}-${{ hashFiles('engines/openfoam/**') }}
@@ -146,7 +146,7 @@ jobs:
           bash engines/calculix/make-pack.sh "$RUNNER_TEMP/calculix" out 2>&1 | tee build.log
       - name: Save the compiler cache
         if: always() && matrix.id == 'openfoam'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
           key: ccache-${{ matrix.key }}-${{ hashFiles('engines/openfoam/**') }}
