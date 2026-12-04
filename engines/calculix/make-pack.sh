@@ -5,8 +5,8 @@
 #
 #   engines/calculix/make-pack.sh <work dir> <out dir>
 #
-# windows-x64: MSYS2 with mingw64 first on PATH; needs mingw-w64-x86_64-{gcc,gcc-fortran,arpack,openblas}, cmake, ninja,
-#   curl. One static ccx.exe that needs nothing but Windows.
+# windows-x64: MSYS2 with ucrt64 first on PATH (MSYS2 no longer ships ARPACK for mingw64); needs
+#   mingw-w64-ucrt-x86_64-{gcc,gcc-fortran,arpack,openblas}, cmake, ninja, curl. One static ccx.exe that needs nothing but Windows.
 # linux-x64: Ubuntu 22.04 or later; needs gcc gfortran libopenblas-dev libarpack2-dev cmake ninja-build curl. One fully
 #   static ccx (no glibc version to match).
 # macos-arm64: Homebrew's gcc (gfortran), arpack, openblas, cmake, ninja. ccx with the GCC runtime linked in where Homebrew
@@ -84,7 +84,12 @@ case "$target" in
       [ -f "$f" ] && licenses+=("$f:gcc-runtime-$(basename "$f").txt")
     done
     pacman=$(command -v pacman || echo /c/msys64/usr/bin/pacman)  # MSYS2's usr/bin on PATH breaks gcc's TEMP under Git Bash
-    packages="MSYS2 packages used for ARPACK-NG, OpenBLAS and the compilers: $("$pacman" -Q mingw-w64-x86_64-arpack mingw-w64-x86_64-openblas mingw-w64-x86_64-gcc-fortran | tr '\n' ';' | sed 's/;$//; s/;/; /g')."
+    case "$(basename "$prefix")" in  # the MSYS2 environment the compilers came from names its packages
+      ucrt64) mp=mingw-w64-ucrt-x86_64 ;;
+      clang64) mp=mingw-w64-clang-x86_64 ;;
+      *) mp=mingw-w64-x86_64 ;;
+    esac
+    packages="MSYS2 packages used for ARPACK-NG, OpenBLAS and the compilers: $("$pacman" -Q $mp-arpack $mp-openblas $mp-gcc-fortran | tr '\n' ';' | sed 's/;$//; s/;/; /g')."
     runtime="- The GCC runtime (libgfortran, libquadmath, libgomp, libgcc: GPL 3 with the GCC Runtime Library Exception) and"$'\n'"  mingw-w64's winpthreads, licenses/gcc-runtime-*."
     ;;
   linux-x64)

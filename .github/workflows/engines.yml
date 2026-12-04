@@ -100,11 +100,13 @@ jobs:
       - if: matrix.key == 'calculix-windows-x64'
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
         with:
-          msystem: MINGW64  # msvcrt, as the OpenFOAM pack: ccx.exe then needs only KERNEL32 and msvcrt
+          # UCRT64: MSYS2 dropped ARPACK from MINGW64 (2026-12). ccx.exe then needs KERNEL32 and the Universal C Runtime
+          # (api-ms-win-crt-*, part of Windows 10 and later), as OPAD's own Windows build does.
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc mingw-w64-x86_64-gcc-fortran mingw-w64-x86_64-arpack mingw-w64-x86_64-openblas
-            mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja curl patch bzip2 tar unzip
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gcc-fortran mingw-w64-ucrt-x86_64-arpack
+            mingw-w64-ucrt-x86_64-openblas mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja curl patch bzip2 tar unzip
       # The compiled objects of earlier runs (the recipe turns wmake's ccache on when ccache is there): a run whose recipe
       # changed little compiles little. About 0.2 GB per system, so every run saves it (a pull request's own runs, and
       # dev's, which every pull request can read); the key is the recipe's hash, so an unchanged recipe saves nothing new.

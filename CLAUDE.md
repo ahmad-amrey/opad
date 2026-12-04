@@ -243,7 +243,7 @@ FOAM_EXTRA_CXXFLAGS), GCC 13 jump tables of COMDAT functions break `ld -r` ("rel
 folders, run it serially), bashrc's arguments are split at spaces (`WM_COMPILE_CONTROL=+ccache~openmp`, no space). A new
 OpenFOAM pack is checked with `ctest --preset windows-slow -R "flow-solve|cfd-solve"` (OPAD_OPENFOAM=<unzipped pack>):
 v2512's MinGW createBaffles corrupted the heap on the fan-cooled enclosure (OpenCFD's GCC 9 build did not); v2606 passes.
-ccx pack: one static exe (SPOOLES serial, ARPACK-NG, OpenBLAS from MSYS2 MINGW64), built by `engines/calculix/CMakeLists.txt`
+ccx pack: one static exe (SPOOLES serial, ARPACK-NG, OpenBLAS from MSYS2 UCRT64: MSYS2 dropped ARPACK from MINGW64 in 2026-12), built by `engines/calculix/CMakeLists.txt`
 from the upstream makefiles' lists (no make in MSYS2 here; `mafillmm.c` is listed but only the .f exists; 2.24 adds
 `buildinfo.c` outside the lists, OpenMP in C and Fortran, `-cpp`); `__USE_MINGW_ANSI_STDIO` keeps two-digit exponents (the
 .frd columns; 2.22 needed patch 0001 for a file-scope `_set_output_format`, gone in 2.24). MSYS2's
