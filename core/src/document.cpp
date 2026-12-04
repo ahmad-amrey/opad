@@ -483,7 +483,7 @@ static void collect_mentioned_keys(const json& j, const std::unordered_map<std::
   }
 }
 
-std::vector<std::string> Document::gc() {
+std::set<std::string> Document::live_body_keys(bool tombstoned_too) const {
   std::set<std::string> live;
   // Feature results keep every intermediate state alive (the body before a fillet is what the fillet is
   // recomputed from); results an edit has superseded are not part of the effective log and go.
@@ -500,18 +500,62 @@ std::vector<std::string> Document::gc() {
       else if (!known_type(o.op->type)) collect_mentioned_keys(o.data(), bodies_index_, live);
     }
   };
-  const auto log = effective_ops(*this);
+  std::vector<const Op*> all;  // tombstoned_too: the log as if no delete op had been made
+  all.reserve(ops.size());
+  for (const auto& op : ops)
+    if (!tombstoned_too || op.type != "delete") all.push_back(&op);
+  const auto log = effective_ops(all);
   keep(log);
   // An issued drawing revision keeps the model it showed (drawing::issued_scene: the log up to the issue).
   for (const auto& o : log)
     if (o.op->type == "sheet_item" && o.data().value("kind", "") == "issue") {
       std::vector<const Op*> upto;
-      for (const auto& op : ops) {
-        upto.push_back(&op);
-        if (&op == o.op) break;
+      for (const Op* op : all) {
+        upto.push_back(op);
+        if (op == o.op) break;
       }
       keep(effective_ops(upto));
     }
+  live.erase(std::string());
+  return live;
+}
+
+std::vector<RemovedBody> Document::take_bodies(const std::vector<std::string>& keys) {
+  std::set<std::string> want;
+  for (const auto& k : keys)
+    if (bodies_index_.count(k)) want.insert(k);
+  if (want.empty()) return {};
+  std::vector<RemovedBody> taken;
+  std::vector<BodyEntry> kept;
+  kept.reserve(bodies_.size() - want.size());
+  for (size_t i = 0; i < bodies_.size(); ++i) {
+    if (want.count(bodies_[i].key)) taken.push_back({i, std::move(bodies_[i])});
+    else kept.push_back(std::move(bodies_[i]));
+  }
+  bodies_ = std::move(kept);
+  bodies_index_.clear();
+  for (size_t i = 0; i < bodies_.size(); ++i) bodies_index_[bodies_[i].key] = i;
+  dirty = true;
+  return taken;
+}
+
+void Document::put_bodies(std::vector<RemovedBody> removed) {
+  std::sort(removed.begin(), removed.end(), [](const RemovedBody& a, const RemovedBody& b) { return a.index < b.index; });
+  bool any = false;
+  for (auto& r : removed) {  // ascending: each goes where it stood, the earlier ones already back in front of it
+    if (r.entry.key.empty() || bodies_index_.count(r.entry.key)) continue;
+    const size_t at = std::min(r.index, bodies_.size());
+    bodies_.insert(bodies_.begin() + static_cast<std::ptrdiff_t>(at), std::move(r.entry));
+    any = true;
+  }
+  if (!any) return;
+  bodies_index_.clear();
+  for (size_t i = 0; i < bodies_.size(); ++i) bodies_index_[bodies_[i].key] = i;
+  dirty = true;
+}
+
+std::vector<std::string> Document::gc() {
+  const std::set<std::string> live = live_body_keys();
   std::vector<std::string> removed;
   for (const auto& b : bodies_)
     if (!live.count(b.key)) removed.push_back(b.key);
@@ -566,6 +610,15 @@ std::string record_text(const json& j, int depth) {
   }
   return out + '\n' + std::string(size_t(depth) * 2, ' ') + '}';
 }
+}
+
+std::string Document::op_text(const Op& op) { return op.raw.empty() ? record_text(op.data) : op.raw; }
+
+size_t Document::entry_bytes(const BodyEntry& b) {
+  if (b.external) return 0;
+  const std::string_view brep = b.text();
+  const size_t lines = static_cast<size_t>(std::count(brep.begin(), brep.end(), '\n'));
+  return 6 + b.key.size() + 1 + std::to_string(lines).size() + 1 + b.meta.dump().size() + 1 + brep.size();
 }
 
 std::string Document::serialize() const {
