@@ -20,6 +20,7 @@
 #include <set>
 
 #include "AppDocument.hpp"
+#include "opad/design/dimensions.hpp"
 #include "AreaController.hpp"
 #include "BrowserPanel.hpp"
 #include "CommandHelp.hpp"
@@ -49,7 +50,7 @@ OPAD_ICON_TABLE(clipboard, {"cut", R"(<circle cx="6" cy="18" r="3"/><circle cx="
 namespace {
 ParamTable parameters(const opad::Scene& scene) {
   std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+  defs = opad::design::scene_parameters(scene).defs();
   return ParamTable(defs, scene.units);
 }
 }  // namespace
@@ -200,7 +201,7 @@ bool SketchEditor::clipClick(const Snap& s) {
   begin_change();
   std::vector<int> made;
   try {
-    made = paste_entities(m_sk, clip->data, s.u, s.v, parameters(m_doc->scene));
+    made = paste_entities(m_sk, clip->data, s.u, s.v, parameters(m_doc->scene), &m_nextDim);
   } catch (const std::exception& e) {
     cancel_change();
     emit status(i18n::t(QString::fromUtf8(e.what())));

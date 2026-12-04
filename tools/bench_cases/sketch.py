@@ -74,6 +74,9 @@ CASES = [
     # (also in the box of a dimension just placed), Enter keeps the expression, its label then carries a small fx, and it
     # follows the dimension it names (SketchDimNamesBench.cpp).
     ("sketch-dimnames", "empty", {"OPAD_BENCH_SKETCH_DIMNAMES": "{prefix}"}),
+    # A feature value naming a sketch dimension by its document-wide name (DimensionDrivenBench.cpp): Extrude "d2 / 2" in the
+    # panel, an unknown name refused in words, the sketch's d2 changed and the plate following, a parameter naming d1.
+    ("feature-dimdriven", "empty", {"OPAD_BENCH_DIMDRIVEN": "1"}),
     # Sketch fillet on a drawing-like profile (SketchFilletBench.cpp): an upright line with its dimension meeting a long arc,
     # a construction line ending there, rounded by a click; two ends only held together: the click says why, in a toast too.
     ("sketch-fillet", "empty", {"OPAD_BENCH_SKETCH_FILLET": "{prefix}"}),

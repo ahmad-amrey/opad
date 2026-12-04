@@ -1,4 +1,5 @@
 #include "opad/design/sketch_edit.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_pattern.hpp"
 #include "opad/design/sketch_modify.hpp"
 // SketchEditor, the tools: what a click means for each of them, constraints, dimensions, fillet, trim, mirror.
@@ -53,7 +54,7 @@ bool plainValue(const QString& text) {
 
 ParamTable paramTable(const opad::Scene& scene) {
   std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+  defs = opad::design::scene_parameters(scene).defs();
   return ParamTable(defs,scene.units);
 }
 
@@ -541,10 +542,14 @@ bool SketchEditor::keepSweep(const Snap& s, int arc, int radius, double r) {
   const auto it = s.typed.find("sweep");
   if (!radius || it == s.typed.end() || !QSettings().value("sketch/input/addDimensions", true).toBool()) return false;
   const double turn = std::fabs(it->second.first);
-  QString expr = QStringLiteral("d%1 * %2 deg").arg(radius).arg(turn * 180 / M_PI, 0, 'g', 15);
+  opad::design::number_dimensions(m_sk, m_nextDim);  // the radius just added: its document-wide name is what the sweep names
+  const SkConstraint* held = m_sk.constraint(radius);
+  if (!held) return false;
+  const QString name = dimensionName(*held);
+  QString expr = QStringLiteral("%1 * %2 deg").arg(name).arg(turn * 180 / M_PI, 0, 'g', 15);
   if (!plainValue(it->second.second) && it->second.first > 0) try {
       const Quantity q = sketch_parameters(m_sk, paramTable(m_doc->scene)).eval(it->second.second.toStdString());
-      expr = QStringLiteral("d%1 * (%2)%3").arg(radius).arg(it->second.second, q.angle ? QString() : QStringLiteral(" * 1 deg"));
+      expr = QStringLiteral("%1 * (%2)%3").arg(name).arg(it->second.second, q.angle ? QString() : QStringLiteral(" * 1 deg"));
     } catch (const std::exception&) {  // evaluated when it was typed; kept as its value
     }
   m_sk.add_constraint(CT::ArcLength, {arc}, r * turn, expr.toStdString());
@@ -692,7 +697,7 @@ QString SketchEditor::option(const QString& key, const QString& fallback) const 
   return it != m_options.cend() ? *it : units::presetText(fallback);
 }
 
-QString SketchEditor::dimensionName(const SkConstraint& c) { return QStringLiteral("d%1").arg(c.id); }  // sketch_parameters' name
+QString SketchEditor::dimensionName(const SkConstraint& c) { return QString::fromStdString(opad::design::dimension_name(c)); }  // the document-wide name
 
 bool SketchEditor::expressionDriven(const SkConstraint& c) { return !c.reference && !c.expr.empty() && !plainValue(QString::fromStdString(c.expr)); }
 

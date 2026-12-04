@@ -79,7 +79,7 @@ class SketchEditor : public QObject, public SketchInput {
   QString option(const QString& key, const QString& fallback = {}) const;
   void setOption(const QString& key, const QString& value) { m_options[key] = value; }
   QString dimensionText(const opad::design::SkConstraint& c, bool fx = true) const;  // "R1 in", "fx: 12.5 mm", "(45°)"; fx false: no "fx: " (the drawn label marks it apart)
-  static QString dimensionName(const opad::design::SkConstraint& c);  // "d3": what the sketch's parameters call it
+  static QString dimensionName(const opad::design::SkConstraint& c);  // "d3": what every value of the document calls it
   static bool expressionDriven(const opad::design::SkConstraint& c);  // its value comes from an expression, not a number
   // keep: Shift held with Enter or the Apply button: a tool that closes after its Apply (sketchkeys::afterApply) stays for
   // another use.
@@ -512,6 +512,7 @@ class SketchEditor : public QObject, public SketchInput {
   JobRunner* m_jobs;
   bool m_active = false, m_modified = false, m_visible = true;
   std::string m_id;
+  int m_nextDim = 1;  // the next document-wide dimension number (d<N>) this session gives
   QString m_name;
   opad::json m_plane;
   opad::json m_initialGeometry;

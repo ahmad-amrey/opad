@@ -4,6 +4,7 @@
 #include "opad/kicad_pcb.hpp"
 #include "opad/geometry.hpp"
 #include "opad/drawing_io.hpp"
+#include "opad/design/dimensions.hpp"
 #include "Jobs.hpp"
 
 #include <QDir>
@@ -237,6 +238,7 @@ void AppDocument::startOpen(const QString& path, bool asked) {
     const DiskStat stat = external ? DiskStat{} : statFile(path);  // before reading: a change meanwhile is noticed later
     const bool locked = !external && (asked || !QFileInfo(path).isWritable());  // read-only: asked for, or write-protected
     std::shared_ptr<const opad::Manifest> manifest;
+    std::shared_ptr<opad::design::Plan> numbering;  // a file from before document-wide dimension names: numbered once
     double readMs = 0;
     try {
       if (external) {
@@ -260,6 +262,13 @@ void AppDocument::startOpen(const QString& path, bool asked) {
           for (const auto& s : opad::load_assets(*result, assets)) report["assets"].push_back(s.to_json());
         }
       }
+      // Sketch dimensions of a file from before document-wide names get their numbers as one step (planned here, committed
+      // with the open), unless the file is only read: a read-only copy keeps the sketches' own d<id> names until saved as.
+      if (!external && !locked && !*cancel && opad::design::has_unnumbered_dimensions(*result)) try {
+        numbering = std::make_shared<opad::design::Plan>(opad::design::plan_ops(*result, opad::design::number_legacy_dimensions(*result), false));
+      } catch (const std::exception& e) {
+        warnings.append(QString::fromUtf8(e.what()));
+      }
       // Parse the bodies here rather than on the UI thread when they are first displayed.
       if (!*cancel) opad::warm_shape_cache(*result, [&](size_t i, size_t n) { return o.progress(n ? double(i) / double(n) : 1.0, "preparing"); });
       if (*cancel) error = QStringLiteral("cancelled");
@@ -269,7 +278,7 @@ void AppDocument::startOpen(const QString& path, bool asked) {
       error = QString::fromUtf8(e.what());
     }
     if (!*alive || current->load() != token) return;  // dropped: freed here, off the UI thread
-    QMetaObject::invokeMethod(this, [this, result, error, path, external, viewer, warnings, token, current, slowRead, readMs, o, report, stat, manifest, locked] {
+    QMetaObject::invokeMethod(this, [this, result, error, path, external, viewer, warnings, token, current, slowRead, readMs, o, report, stat, manifest, locked, numbering] {
       if (current->load() != token) return;
       loading = false;
       lastLoad = report;
@@ -305,6 +314,12 @@ void AppDocument::startOpen(const QString& path, bool asked) {
       else emit message(tr("Opened %1").arg(path));
       if(!warnings.isEmpty()) emit message(warnings.join("; "));
       if (const QString linked = assetSummary(assetStates); !linked.isEmpty()) emit message(linked);
+      if (numbering) try {  // one undoable step: undo gives the file back as it was read
+        commitPlan(std::move(*numbering), tr("Dimension names"));
+        emit message(tr("Sketch dimensions were given document-wide names (d1, d2...): save to keep them"));
+      } catch (const std::exception& e) {
+        emit message(QString::fromUtf8(e.what()));  // the core's words (this file links without the translations)
+      }
       emit loadFinished(true, {});
     }, Qt::QueuedConnection);
   });

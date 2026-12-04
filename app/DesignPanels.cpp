@@ -1,4 +1,5 @@
 #include "DesignPanels.hpp"
+#include "opad/design/dimensions.hpp"
 
 #include <QColorDialog>
 #include <QCompleter>
@@ -29,7 +30,7 @@ namespace {
 
 opad::design::ParamTable paramTable(const opad::Scene& scene) {
   std::vector<opad::design::ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+  defs = opad::design::scene_parameters(scene).defs();
   return opad::design::ParamTable(defs,scene.units);
 }
 
@@ -733,7 +734,7 @@ bool FeaturePanel::complete(QString* missing) const {
     const Row& w = it->second;
     const QString label = in.faces ? tr("Edges or faces") : i18n::t(QString::fromStdString(in.label));
     if (w.expr && !w.expr->valid()) {
-      if (missing) *missing = tr("%1: check the expression").arg(label);
+      if (missing) *missing = w.expr->problem().isEmpty() ? tr("%1: check the expression").arg(label) : tr("%1: %2").arg(label, w.expr->problem());  // why, as its echo says
       return false;
     }
     if (w.pick) {

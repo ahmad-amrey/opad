@@ -29,6 +29,7 @@
 #include <map>
 
 #include "check.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/assets.hpp"
 #include "opad/checks.hpp"
 #include "opad/commands.hpp"
@@ -446,9 +447,11 @@ TEST(sync_affects_the_design) {
   std::map<std::string, std::string> changes;
   for (const auto& r : e["references"]) changes[r.value("kicad", "") + " " + r.value("ref", "")] = r.value("change", "");
   CHECK(changes == (std::map<std::string, std::string>{{"outline ", "projected_again"}, {"hole H1", "moved"}, {"part ", "moved"}}));
-  CHECK(e["dimensions_removed"].size() == 1 && e["dimensions_removed"][0]["name"] == "d" + std::to_string(side));
-  CHECK(e["dimensions_moved"].size() == 1 && e["dimensions_moved"][0]["name"] == "d" + std::to_string(to_hole));
-  CHECK(e["dimensions_changed"].size() == 1 && e["dimensions_changed"][0]["name"] == "d" + std::to_string(j1_side) && about(e["dimensions_changed"][0]["before"], 4) &&
+  const json names = design::sketch_dimension_names(d, sketch);  // document-wide names, given as the sketch was made
+  auto name = [&](int id) { return names.value(std::to_string(id), std::string()); };
+  CHECK(e["dimensions_removed"].size() == 1 && e["dimensions_removed"][0]["name"] == name(side));
+  CHECK(e["dimensions_moved"].size() == 1 && e["dimensions_moved"][0]["name"] == name(to_hole));
+  CHECK(e["dimensions_changed"].size() == 1 && e["dimensions_changed"][0]["name"] == name(j1_side) && about(e["dimensions_changed"][0]["before"], 4) &&
         about(e["dimensions_changed"][0]["after"], 2));
   const json& f = a["features"][0];
   CHECK(f["op"] == extrude && f["name"] == "Lid" && f["kind"] == "extrude" && f["bodies_changed"] == 1 && !f.contains("error"));

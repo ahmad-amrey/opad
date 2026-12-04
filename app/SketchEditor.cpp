@@ -1,4 +1,5 @@
 #include "CurveSamples.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_edit.hpp"
 #include "opad/design/sketch_modify.hpp"
 #include "Highlight.hpp"
@@ -402,6 +403,7 @@ void SketchEditor::begin(const std::string& sketchId, const QString& name, const
   m_frame = frame;
   m_sk = Sketch::from_json(geometry);
   m_initialGeometry = m_sk.to_json();
+  m_nextDim = opad::design::next_dimension_number(m_doc->doc);
   if (m_sk.points.empty()) m_sk.add_point(0, 0, true);  // the origin: something to constrain the first curve to
   m_solved={}; // analysed after setup; opening never changes stored coordinates
   m_undo.clear();
@@ -483,10 +485,11 @@ void SketchEditor::cancel_change() {
 
 bool SketchEditor::end_change(const QString& what) {
   m_inChange = false;
+  opad::design::number_dimensions(m_sk, m_nextDim);  // a new dimension (or a pasted copy) takes its document-wide name at once
   if(m_sk.points.size()>300) {
     const auto after=std::make_shared<Sketch>(m_sk),before=std::make_shared<Sketch>(m_before);const auto result=std::make_shared<SolveResult>();
     const auto oldPlane=m_beforePlane;const auto oldFrame=m_beforeFrame;const auto options=solveOptions();const int session=m_session;
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});QPointer<SketchEditor> guard(this);
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();QPointer<SketchEditor> guard(this);
     m_editJob=m_jobs->async(what,[after,result,options,defs](Progress p){if(p.cancelled())return;evaluate_dimensions(*after,ParamTable(defs));*result=solve(*after,options);if(!result->converged)throw opad::Error("the edit conflicts with existing constraints");},[this,guard,after,before,result,session,oldPlane,oldFrame](bool ok,const QString& error){
       if(!guard||!m_active||session!=m_session)return;m_editJob=nullptr;++m_modelRevision;  // what previews cached is stale either way
       if(ok){m_sk=*after;m_solved=*result;m_undo.push_back({*before,oldPlane,oldFrame});m_redo.clear();m_modified=true;}
@@ -497,7 +500,7 @@ bool SketchEditor::end_change(const QString& what) {
   }
   SolveResult r;
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     evaluate_dimensions(m_sk,ParamTable(defs));
     r = solve(m_sk,solveOptions());
   } catch (const std::exception& e) {
@@ -1495,7 +1498,7 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
     const int dragged = m_dragHit.id, point = m_dropPoint, curve = m_dropCurve, session = m_session;
     const auto options = solveOptions();
     std::vector<ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     QPointer<SketchEditor> guard(this);
     m_editJob = m_jobs->async(point ? tr("Merging points") : tr("Putting the point on the curve"), [attempt, result, dragged, point, curve, options, defs](Progress progress) {
       if (progress.cancelled()) return;
@@ -1527,7 +1530,7 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
       if (m_dropPoint) merge_points(attempt, m_dragHit.id, m_dropPoint);
       else attempt.add_constraint(SkConstraint::Type::Coincident, {m_dragHit.id, m_dropCurve});
       std::vector<ParamDef> defs;
-      for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+      defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
       evaluate_dimensions(attempt, ParamTable(defs));
       const SolveResult r = solve(attempt, solveOptions());
       if (!r.converged) throw opad::Error("the sketch would not solve so");
@@ -2142,7 +2145,7 @@ const std::vector<std::vector<std::pair<double, double>>>& SketchEditor::textPre
   try {
     if (text.isEmpty() || text.size() > 512) return m_textPreview;
     std::vector<ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const double height = ParamTable(defs, m_doc->scene.units).length(option("height", "10 mm").toStdString());
     if (!(height > 0)) return m_textPreview;
     if (style == "stroke" || style == "block") {  // the built-in font's strokes (cap height 1), as createText lays them out
@@ -2467,7 +2470,7 @@ void SketchEditor::updateTransient() {
       double width = 0;
       try {
         std::vector<ParamDef> defs;
-        for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+        defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
         width = ParamTable(defs, m_doc->scene.units).length(option("imageWidth", "100 mm").toStdString());
       } catch (const std::exception&) {
       }

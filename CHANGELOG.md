@@ -137,6 +137,12 @@ including a new airflow check for ducts and fittings.
   goes into the box where the cursor is, so `d3 / 2` takes a click and three keys. Dimensions driven by an expression
   carry a small *fx* before their value. A selected or hovered dimension shows its name too, its tooltip says it
   ("Distance dimension d3: 40 mm"), and the value box shows the name of the dimension you are typing.
+- **Sketch dimensions have names the whole design can use.** Every dimension gets its own name across the document,
+  *d1*, *d2*, *d3*... in the order you make them, never given twice, and any value can name it: an extrude's distance
+  (`d2 / 2`), a parameter, a dimension in another sketch. Change the dimension and exactly what names it follows. A
+  dimension of a sketch further down the timeline, or one that was deleted, is refused with its name and the reason, and
+  the feature keeps its last result until you fix it. Older files have their dimensions named once when opened (one
+  step you can undo); merging two branches that both added dimensions renumbers one side's and the values naming them.
 - **Lasso selection in sketches.** Set *Selection window* to *Lasso* in the sketch panel and drag a freehand loop
   round the curves you want; as with the box, dragging rightwards takes what lies wholly inside, leftwards what it
   touches. The box now reads its direction on screen, so it behaves the same when you look at a sketch from below.

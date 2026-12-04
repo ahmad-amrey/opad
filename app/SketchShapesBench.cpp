@@ -386,7 +386,7 @@ void SketchEditor::benchShapes() {
       if (c.type == CT::ArcLength && c.refs == std::vector<int>{arc}) sweep = &c;
       if (c.type == CT::Radius && c.refs == std::vector<int>{arc}) radius = c.id;
     }
-    check(sweep && sweep->expr == QString("d%1 * 270 deg").arg(radius).toStdString() && same(sweep->value, 15 * M_PI) && !has(CT::Vertical, {pointAtXY(150, 120), pointAtXY(150, 110)}),
+    check(sweep && m_sk.constraint(radius) && sweep->expr == (dimensionName(*m_sk.constraint(radius)) + " * 270 deg").toStdString() && same(sweep->value, 15 * M_PI) && !has(CT::Vertical, {pointAtXY(150, 120), pointAtXY(150, 110)}),
           "its sweep is held as its length, the radius times 270 degrees: " + QString::fromStdString(sweep ? sweep->expr : std::string()));
     begin_change();  // the radius edited: the sweep stays
     m_sk.constraint(radius)->value = 20;

@@ -482,5 +482,7 @@
  "Drag on empty space: rightwards selects what lies wholly inside, leftwards what it touches.": "اسحب على مساحة فارغة: نحو اليمين يحدد ما يقع داخلها كليًا، ونحو اليسار ما تلمسه.",
  "pick a line to mirror about": "اختر خطًا للانعكاس حوله",
  "the mirror line has no length": "خط الانعكاس بلا طول",
- "select curves to mirror": "حدد منحنيات لعكسها"
+ "select curves to mirror": "حدد منحنيات لعكسها",
+ "Dimension names": "أسماء الأبعاد",
+ "Sketch dimensions were given document-wide names (d1, d2...): save to keep them": "أُعطيت أبعاد الرسومات أسماءً على مستوى المستند (d1، d2...): احفظ للإبقاء عليها"
 }

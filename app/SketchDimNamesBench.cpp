@@ -3,7 +3,7 @@
 //  - With no box open, a dimension under the pointer or selected shows its name, muted, after its value (the pointer on
 //    that name keeps the hover), its tip names it ("Distance dimension d3: 40 mm"); off it and unselected, the name goes.
 //    The open box shows its own dimension's name at its left.
-//  - A double-click on a dimension's value opens its box; while it is open every other dimension shows its name (d<id>)
+//  - A double-click on a dimension's value opens its box; while it is open every other dimension shows its name (d1, d2...: document-wide)
 //    beside its value. A click on another dimension puts that name into the box at the caret (over the selected value),
 //    the box stays open, typing goes on; Enter keeps it as an expression, the label then carries a small "fx" and the
 //    names go.
@@ -89,7 +89,10 @@ void SketchEditor::benchDimNames() {
     const SkPoint *p = e ? m_sk.point(e->p[0]) : nullptr, *q = e ? m_sk.point(e->p[1]) : nullptr;
     return p && q ? std::hypot(q->x - p->x, q->y - p->y) : 0.0;
   };
-  const QString widthName = QString("d%1").arg(width), otherName = QString("d%1").arg(other), measuredName = QString("d%1").arg(measured);
+  auto nameOf = [this](int id) { const SkConstraint* k = m_sk.constraint(id); return k ? dimensionName(*k) : QString(); };
+  const QString widthName = nameOf(width), otherName = nameOf(other), measuredName = nameOf(measured);
+  // Document-wide names, numbered as the dimensions are made (an empty document: d1, d2, d3), not the constraints' ids.
+  check(widthName == "d1" && otherName == "d2" && measuredName == "d3", QString("the dimensions are d1, d2, d3 (%1, %2, %3)").arg(widthName, otherName, measuredName));
   QTimer::singleShot(400, this, [=, this] {  // the geometry index ready for picking
     QApplication::setActiveWindow(m_viewport->window());
     setTool("select");
@@ -174,6 +177,7 @@ void SketchEditor::benchDimNames() {
       enter();
     }
     const SkConstraint* placed = m_sk.constraint(made);
+    check(placed && dimensionName(*placed) == "d4", "the placed dimension is the next name, d4: " + (placed ? dimensionName(*placed) : QString()));
     check(placed && placed->expr == widthName.toStdString() && std::fabs(placed->value - 60) < 1e-6 && std::fabs(length(lone) - 60) < 1e-6,
           QString("the placed dimension is driven by %1 (%2 mm, its line %3 mm)").arg(widthName).arg(placed ? placed->value : 0).arg(length(lone)));
     check(overlayTexts().count("fx") == 2, "two labels carry fx now");

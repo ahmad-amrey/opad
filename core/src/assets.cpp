@@ -1067,7 +1067,7 @@ json asset_sync_affects(const Document& doc, const std::string& import_id, const
     for (auto& [k, r] : refs) list.push_back(r);
     for (const auto& c : b.constraints) {
       if (!c.is_dimension()) continue;
-      const json named = {{"name", "d" + std::to_string(c.id)}, {"type", design::SkConstraint::type_name(c.type)}, {"value", c.value}};
+      const json named = {{"name", design::dimension_name(c)}, {"type", design::SkConstraint::type_name(c.type)}, {"value", c.value}};
       const auto n = std::find_if(a.constraints.begin(), a.constraints.end(), [&](const design::SkConstraint& x) { return x.id == c.id; });
       if (n == a.constraints.end()) removed.push_back(named);
       else if (std::abs(n->value - c.value) > 1e-9) changed.push_back({{"name", named["name"]}, {"type", named["type"]}, {"before", c.value}, {"after", n->value}});
