@@ -5,6 +5,17 @@ notes when the version reaches `main` (docs/releasing.md). Changes merged into `
 `## [Unreleased]`, which each development build shows as its notes. Entries are written for the people using OPAD, not
 as a commit log.
 
+## [Unreleased]
+
+### Added
+- **Every versioned design gets a README with its picture.** When you set up a repository, or commit a design, OPAD
+  writes `README.md` beside it: the design's latest file name, a preview picture, and a short summary of what it holds
+  (bodies, size, features, linked files), so the repository's page on GitHub shows what the design is. The picture is
+  drawn again only when the design looks different, so the history does not fill up with near-identical images, and
+  your own text outside OPAD's part of the file is kept. Expand *Edit README.md before committing* in the Commit dialog
+  to change the text first; Preferences > Version control turns it off or changes its layout (*README layout…*).
+  Merging two branches never stops on the README or the picture: the merge's commit draws them again.
+
 ## [0.11.0] - 2026-11-27
 
 OPAD now works with 3D scans: open the raw point cloud, line a scan up with the axes from fitted planes and axes, and

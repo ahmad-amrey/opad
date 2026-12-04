@@ -13,6 +13,8 @@
 #include <QString>
 #include <QStringList>
 #include <functional>
+
+#include "Git.hpp"
 #include <stdexcept>
 #include <string>
 
@@ -26,6 +28,8 @@ inline constexpr const char* kCommitsKey = "git/protectCommits";      // true
 inline constexpr const char* kMergesKey = "git/protectMerges";        // true
 inline constexpr const char* kPushesKey = "git/protectPushes";        // false
 inline constexpr const char* kInitialBranchKey = "git/initialBranch";  // "main": a new repository's (Set up repository, git_init)
+inline constexpr const char* kReadmeKey = "git/readme";  // true: README.md with a preview picture (opad/repo_readme.hpp)
+inline constexpr const char* kReadmeTemplateKey = "git/readmeTemplate";  // the block's layout; empty: opad::readme::default_template
 QString defaultBranches();
 QString initialBranch();
 
@@ -59,6 +63,25 @@ struct Call {
   std::function<bool()> cancelled;
   std::function<void(const QString&)> progress;
 };
+
+// README.md and the preview pictures (opad/repo_readme.hpp) for the documents `docRels` (relative to `top`), as Set up
+// repository, Commit, git_init and git_commit keep them: each refreshed from its saved file, its picture kept tracked through
+// the .gitignore's linked block (git::updateTracked takes a document's picture along). Returns the paths to stage: what was
+// written, the removals git tracks, and the .gitignore when this changed it and `ignoreClean` (it had no other change).
+// Nothing when the setting git/readme is off. What it could not do (a picture not drawn, a document not read) goes to
+// `notes`; never throws but for cancel. Blocks: workers only.
+// `edited` (not null): the user's README.md text from the Commit dialog, written over the refreshed one.
+bool readmeEnabled();
+QString readmeTemplate();  // the setting, else the default
+QStringList refreshReadme(const git::Context& c, const QString& top, const QStringList& docRels, bool ignoreClean, QStringList* notes = nullptr,
+                          const std::function<bool()>& cancelled = {}, const QString& edited = QString());
+// README.md as refreshReadme would make it for these documents, nothing written or drawn (the Commit dialog's editor).
+// After a merge that made a commit on top of `before`: README.md and the pictures of the documents it changed drawn again
+// from the merged files (the driver kept ours of both) and put into that merge commit. The paths it wrote; none when the
+// merge was a fast-forward or nothing differs.
+QStringList readmeAfterMerge(const git::Context& c, const QString& top, const QString& before, QStringList* notes = nullptr,
+                             const std::function<bool()>& cancelled = {});
+QString previewReadme(const QString& top, const QStringList& docRels, QStringList* notes = nullptr);
 
 // Changes the repository (live: edit permission). A merge preview and a git_resolve that only lists change nothing: reads.
 bool writes(const std::string& name, const opad::json& args = opad::json::object());

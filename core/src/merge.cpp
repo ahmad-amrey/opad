@@ -1,4 +1,5 @@
 #include "opad/merge.hpp"
+#include "opad/repo_readme.hpp"
 
 #include <OSD_Parallel.hxx>
 
@@ -1109,6 +1110,20 @@ std::string resolve_merge(std::string merged, const std::vector<MergeConflict>& 
 int merge_driver(const std::vector<std::filesystem::path>& args) {
   try {
     if (args.size() != 3 && args.size() != 4) throw Error("usage: merge-driver <base> <ours> <theirs> [<name>] (git's %O %A %B %P)");
+    // The files OPAD keeps beside the documents (opad/repo_readme.hpp; .gitattributes sends them here too): a preview
+    // picture keeps ours, which the merge's commit draws again; README.md merges around OPAD's blocks.
+    std::string name = args.size() == 4 ? path_to_utf8(args[3]) : std::string();
+    std::replace(name.begin(), name.end(), '\\', '/');
+    if (name.rfind(std::string(readme::kPreviewDir) + "/", 0) == 0) return 0;
+    if (name == readme::kFile) {
+      std::string merged;
+      if (!readme::merge_readme(read_text_file(args[0]), read_text_file(args[1]), read_text_file(args[2]), merged))
+        throw Error("README.md was changed on both sides outside OPAD's blocks");
+      std::ofstream f(args[1], std::ios::binary | std::ios::trunc);
+      f.write(merged.data(), std::streamsize(merged.size()));
+      if (!f) throw Error("cannot write README.md");
+      return 0;
+    }
     std::string base = read_text_file(args[0]), ours = read_text_file(args[1]), theirs = read_text_file(args[2]);
     const FileMerge m = merge_files(std::move(base), std::move(ours), std::move(theirs));
     if (!m.error.empty()) throw Error(m.error);

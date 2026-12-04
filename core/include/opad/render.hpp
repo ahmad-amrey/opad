@@ -96,6 +96,8 @@ void write_png(const std::filesystem::path& path, const Image& img);
 std::array<float, 3> result_color(double t);
 void draw_legend(Image& img, const std::string& title, double lo, double hi, const std::string& unit);
 std::string encode_png(const Image& img);
+// The same with tEXt chunks (keyword, Latin-1 text) before the picture's data: what made it (opad/repo_readme.hpp).
+std::string encode_png(const Image& img, const std::vector<std::pair<std::string, std::string>>& text);
 // A picture of a file (UTF-8 paths) as `size` px square: a .png on white, or a .bgra with a transparent background
 // ("OPADTHMB", width, height, premultiplied BGRA rows). opad-cli thumbnail, Explorer's thumbnails and the start page.
 json write_thumbnail(const std::string& file, const std::string& out, int size = 256);

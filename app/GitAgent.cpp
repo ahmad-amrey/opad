@@ -9,6 +9,7 @@
 #include <QSettings>
 #include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <set>
 
 #include "AppData.hpp"
@@ -19,6 +20,7 @@
 #include "opad/diff.hpp"
 #include "opad/document.hpp"
 #include "opad/merge.hpp"
+#include "opad/repo_readme.hpp"
 #include "opad/scene.hpp"
 
 using opad::json;
@@ -76,6 +78,135 @@ void useAppSettings(const QString& programDir) {
   QCoreApplication::setOrganizationName("opad");
   QCoreApplication::setApplicationName("OPAD");
   appdata::start(programDir);  // the same settings as the app, an older single-file build's adopted as it would
+}
+
+bool readmeEnabled() { return QSettings().value(kReadmeKey, true).toBool(); }
+
+QString readmeTemplate() {
+  const QString t = QSettings().value(kReadmeTemplateKey).toString();
+  return t.trimmed().isEmpty() ? QString::fromStdString(opad::readme::default_template()) : t;
+}
+
+QString previewReadme(const QString& top, const QStringList& docRels, QStringList* notes) {
+  const std::filesystem::path topPath(top.toStdU16String());
+  opad::readme::Options o;
+  o.dry_run = true;
+  o.template_text = readmeTemplate().toStdString();
+  std::optional<std::string> text;
+  for (const QString& rel : docRels) {
+    if (!rel.endsWith(QLatin1String(".opad"), Qt::CaseInsensitive) || !QFileInfo(QDir(top).filePath(rel)).isFile()) continue;
+    o.base = text;
+    try {
+      text = opad::readme::refresh(topPath, std::filesystem::path(QDir(top).filePath(rel).toStdU16String()), o).readme_text;
+    } catch (const std::exception& e) {
+      if (notes) *notes << QStringLiteral("%1: %2").arg(rel, QString::fromUtf8(e.what()));
+    }
+  }
+  if (text) return QString::fromStdString(*text);
+  QFile f(QDir(top).filePath(QString::fromLatin1(opad::readme::kFile)));
+  return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+}
+
+QStringList refreshReadme(const git::Context& c, const QString& top, const QStringList& docRels, bool ignoreClean, QStringList* notes,
+                          const std::function<bool()>& cancelled, const QString& edited) {
+  QStringList stage, removed;
+  if (!readmeEnabled() || top.isEmpty()) return stage;
+  const auto ignoreFile = QDir(top).filePath(".gitignore");
+  const QByteArray ignoreBefore = [&] {
+    QFile f(ignoreFile);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+  }();
+  const std::filesystem::path topPath(top.toStdU16String());
+  for (const QString& rel : docRels) {
+    if (!rel.endsWith(QLatin1String(".opad"), Qt::CaseInsensitive)) continue;
+    const QString file = QDir(top).filePath(rel);
+    if (!QFileInfo(file).isFile()) continue;
+    opad::readme::Options o;
+    o.cancelled = cancelled;
+    o.template_text = readmeTemplate().toStdString();
+    try {
+      const opad::readme::Result r = opad::readme::refresh(topPath, std::filesystem::path(file.toStdU16String()), o);
+      for (const auto& p : r.written) stage << QString::fromStdString(p);
+      for (const auto& p : r.removed) removed << QString::fromStdString(p);
+      if (!r.note.empty() && notes) *notes << QStringLiteral("%1: %2").arg(rel, QString::fromStdString(r.note));
+      // Its picture stays tracked whatever the .gitignore says of *.png (with the files it links).
+      QStringList linked;
+      const opad::Document doc = opad::Document::load_index(std::filesystem::path(file.toStdU16String()), [](const std::string&) { return true; });
+      for (const auto& p : opad::linked_files(doc)) linked << QString::fromStdU16String(p.u16string());
+      git::updateTracked(top, rel, linked);
+    } catch (const std::exception& e) {
+      if (cancelled && cancelled()) throw;
+      if (notes) *notes << QStringLiteral("%1: %2").arg(rel, QString::fromUtf8(e.what()));
+    }
+  }
+  if (!edited.isNull()) {  // the user's text as they left it in the Commit dialog
+    try {
+      opad::readme::write_readme(topPath, edited.toStdString());
+      stage << QString::fromLatin1(opad::readme::kFile);
+    } catch (const std::exception& e) {
+      if (notes) *notes << QString::fromUtf8(e.what());
+    }
+  }
+  if (!removed.isEmpty()) {  // a removal is staged only for a file git has (a picture never committed is just gone)
+    git::Context here = c;
+    here.dir = top;
+    git::RunOptions quick;
+    quick.timeoutMs = 30000;
+    const git::Result known = git::run(here, QStringList{"--literal-pathspecs", "ls-files", "-z", "--"} + removed, quick);
+    for (const QByteArray& p : known.out.split('\0'))
+      if (!p.isEmpty()) stage << QString::fromUtf8(p);
+  }
+  if (ignoreClean) {
+    QFile f(ignoreFile);
+    if (f.open(QIODevice::ReadOnly) && f.readAll() != ignoreBefore) stage << QStringLiteral(".gitignore");
+  }
+  // A repository OPAD set up before README.md existed: its .gitattributes gains the lines that merge README.md and the
+  // pictures through OPAD's driver (else every merge of two branches conflicts on them), committed along when it has no
+  // other change of the user's.
+  if (!stage.isEmpty()) {
+    const QString path = QDir(top).filePath(".gitattributes");
+    QFile f(path);
+    const QString existing = f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    f.close();
+    if (existing.contains(QLatin1String("merge=opad")) && !existing.contains(QLatin1String("/README.md merge=opad"))) {
+      git::Context here = c;
+      here.dir = top;
+      git::RunOptions quick;
+      quick.timeoutMs = 30000;
+      const git::Result st = git::run(here, {"status", "--porcelain", "--", ".gitattributes"}, quick);
+      if (st.ok() && st.out.trimmed().isEmpty() && f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(git::attributesText(existing, false).toUtf8());
+        f.close();
+        stage << QStringLiteral(".gitattributes");
+      }
+    }
+  }
+  stage.removeDuplicates();
+  return stage;
+}
+
+QStringList readmeAfterMerge(const git::Context& c, const QString& top, const QString& before, QStringList* notes,
+                             const std::function<bool()>& cancelled) {
+  if (!readmeEnabled() || top.isEmpty() || before.isEmpty()) return {};
+  git::Context here = c;
+  here.dir = top;
+  // Only a merge commit this merge just made on top of `before` (a fast-forward brings the other side's README as it was).
+  if (git::revParse(here, "HEAD^1") != before || git::revParse(here, "HEAD^2").isEmpty()) return {};
+  git::RunOptions quick;
+  quick.timeoutMs = 30000;
+  const git::Result diff = git::run(here, {"diff", "-z", "--name-only", before, "HEAD", "--", "*.opad"}, quick);
+  QStringList docs;
+  for (const QByteArray& p : diff.out.split('\0'))
+    if (!p.isEmpty()) docs << QString::fromUtf8(p);
+  if (docs.isEmpty()) return {};
+  const QStringList stage = refreshReadme(here, top, docs, true, notes, cancelled);
+  if (stage.isEmpty()) return {};
+  git::RunOptions o;
+  o.timeoutMs = 0;
+  o.cancelled = cancelled;
+  git::check(here, QStringList{"add", "--"} + stage, o);
+  git::check(here, {"commit", "-q", "--amend", "--no-edit"}, o);  // into the merge's own commit, which nothing has seen yet
+  return stage;
 }
 
 Refused::Refused(std::string c, const QString& message, std::string n) : std::runtime_error(message.toStdString()), code(std::move(c)), next(std::move(n)) {}
@@ -465,10 +596,24 @@ json doMerge(Repo& r, const QString& target, const QString& label, const QString
   json out = {{"source", str(label)}, {"branch", str(r.branch())}};
   if (!warnings.empty()) out["warnings"] = warnings;
   if (res.ok()) {
-    const QString after = git::revParse(r.c, "HEAD");
+    QString after = git::revParse(r.c, "HEAD");
     out["state"] = after == before ? "up_to_date" : "merged";
-    out["head"] = str(after);
     out["fast_forward"] = after == theirs && after != before;
+    QStringList notes;
+    const QStringList readme = readmeAfterMerge(r.c, r.top, before, &notes, call.cancelled);
+    if (!readme.isEmpty()) {
+      json files = json::array();
+      for (const QString& p : readme) files.push_back(str(p));
+      out["readme"] = files;
+      after = git::revParse(r.c, "HEAD");
+      readStatus(r);
+    }
+    if (!notes.isEmpty()) {
+      json n = json::array();
+      for (const QString& x : notes) n.push_back(str(x));
+      out["readme_notes"] = n;
+    }
+    out["head"] = str(after);
     return out;
   }
   if (res.cancelled) refuse("cancelled", "Cancelled.");
@@ -681,6 +826,11 @@ QStringList changedDocuments(const Repo& r) {
   QStringList out;
   for (const QByteArray& path : listed.out.split('\0'))
     if (!path.isEmpty()) out << QString::fromUtf8(path);
+  if (r.merging) {  // a merge's documents are staged already: those the merge changed against HEAD
+    const git::Result merged = git::run(r.c, {"diff", "-z", "--name-only", "HEAD", "--", "*.opad"}, quick());
+    for (const QByteArray& path : merged.out.split('\0'))
+      if (!path.isEmpty()) out << QString::fromUtf8(path);
+  }
   out.removeDuplicates();
   return out;
 }
@@ -714,6 +864,13 @@ json commit(const json& args, const Call& call) {
   // Documents going in keep the files they link tracked whatever their type; the .gitignore line that does it goes with
   // them when the .gitignore had no other change.
   const bool ignoreWasClean = cleanIgnore(r);
+  // README.md and the documents' pictures (git/readme): refreshed from the saved files and committed with them.
+  QStringList readmeNotes;
+  if (call.progress) call.progress(QStringLiteral("Updating README.md"));
+  const QStringList readme = refreshReadme(r.c, r.top, all ? changedDocuments(r) : rels, ignoreWasClean && !rels.contains(".gitignore"), &readmeNotes, call.cancelled);
+  if (!all)
+    for (const QString& p : readme)
+      if (!rels.contains(p)) rels << p;
   if (keepLinked(r, all ? changedDocuments(r) : rels) && !all && ignoreWasClean && !rels.contains(".gitignore")) rels << QStringLiteral(".gitignore");
   const git::RunOptions o = slow(call);
   if (all) must(r, {"add", "-A"}, o);
@@ -744,8 +901,14 @@ json commit(const json& args, const Call& call) {
     }
     files.push_back(f);
   }
-  return {{"state", "committed"}, {"hash", str(r.status.oid)}, {"short", str(r.status.oid.left(7))}, {"branch", str(r.branch())},
-          {"subject", str(message.section('\n', 0, 0))}, {"files", files}, {"ahead", r.status.ahead}};
+  json out = {{"state", "committed"}, {"hash", str(r.status.oid)}, {"short", str(r.status.oid.left(7))}, {"branch", str(r.branch())},
+              {"subject", str(message.section('\n', 0, 0))}, {"files", files}, {"ahead", r.status.ahead}};
+  if (!readmeNotes.isEmpty()) {
+    json notes = json::array();
+    for (const QString& n : readmeNotes) notes.push_back(str(n));
+    out["readme_notes"] = notes;
+  }
+  return out;
 }
 
 json merge(const json& args, const Call& call) {
@@ -1061,7 +1224,26 @@ json init(const json& args, const Call& call) {
               {"attributes", QFileInfo::exists(r.top + "/.gitattributes")}, {"ignore", QFileInfo::exists(r.top + "/.gitignore")}, {"ignore_groups", ignoreGroups},
               {"lfs", git::run(r.c, {"lfs", "version"}, quick()).ok()}, {"driver", str(QString::fromUtf8(driver.out).trimmed())},
               {"protected", call.policy.protects(branch)}};
+  // README.md with the documents' pictures (git/readme): those being committed, else the open document, else the folder's.
+  QStringList docs;
+  for (const QString& rel : rels)
+    if (rel.endsWith(QLatin1String(".opad"), Qt::CaseInsensitive)) docs << rel;
+  if (docs.isEmpty() && !call.document.isEmpty()) docs << QDir(r.top).relativeFilePath(QFileInfo(call.document).absoluteFilePath());
+  if (docs.isEmpty())
+    for (const QString& d : git::documentsIn(r.top, 20)) docs << QDir(r.top).relativeFilePath(d);
+  QStringList readmeNotes;
+  const QStringList readme = refreshReadme(r.c, r.top, docs, false, &readmeNotes, call.cancelled);
+  json readmeFiles = json::array();
+  for (const QString& p : readme) readmeFiles.push_back(str(p));
+  out["readme"] = readmeFiles;
+  if (!readmeNotes.isEmpty()) {
+    json notes = json::array();
+    for (const QString& n : readmeNotes) notes.push_back(str(n));
+    out["readme_notes"] = notes;
+  }
   if (rels.isEmpty()) return out;
+  for (const QString& p : readme)
+    if (!rels.contains(p)) rels << p;
   keepLinked(r, rels);  // the first commit's documents keep their linked files tracked
   for (const char* own : {".gitattributes", ".gitignore"})
     if (QFileInfo::exists(r.top + "/" + own) && !rels.contains(QString::fromLatin1(own))) rels << QString::fromLatin1(own);

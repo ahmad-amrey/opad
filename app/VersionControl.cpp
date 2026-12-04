@@ -24,6 +24,8 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QShortcut>
+#include <QSignalBlocker>
+#include <QToolButton>
 #include <QThread>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -37,6 +39,7 @@
 #include "KeyText.hpp"
 #include "DiskSync.hpp"
 #include "GitAgent.hpp"
+#include "opad/repo_readme.hpp"
 #include "GitWatch.hpp"
 #include "I18n.hpp"
 #include "Icons.hpp"
@@ -514,7 +517,8 @@ void VersionControl::commit() {
   add(rel, docText, doc->isDirty() || state != D::Clean || merging);
   for (const git::Entry& e : r.status.entries) {
     if (e.kind == '!' || e.path.compare(rel, Qt::CaseInsensitive) == 0) continue;
-    const bool ours = e.path == ".gitattributes" || e.path == ".gitignore";
+    const bool ours = e.path == ".gitattributes" || e.path == ".gitignore" || e.path == QLatin1String(opad::readme::kFile) ||
+                      e.path.startsWith(QLatin1String(opad::readme::kPreviewDir));  // README.md and the pictures OPAD keeps
     QString what = e.kind == '?' ? tr("new") : e.kind == 'u' ? tr("in conflict") : (e.x == 'D' || e.y == 'D') ? tr("deleted") : tr("changed");
     add(e.path, QStringLiteral("%1 (%2)").arg(e.path, what), ours || merging);
   }
@@ -564,6 +568,58 @@ void VersionControl::commit() {
   push->setChecked(QSettings().value("git/pushAfterCommit", false).toBool());
   push->setEnabled(!m_remotes.isEmpty() || !r.status.upstream.isEmpty());
   col->addWidget(push);
+  // README.md (setting git/readme): written by itself at the commit; opened here, its text as the commit would make it can be
+  // edited first, and the commit writes that text instead.
+  auto readme = std::make_shared<QString>();  // null: not edited
+  if (gitagent::readmeEnabled() && !merging) {
+    auto* open = new QToolButton(d);
+    open->setObjectName("readmeToggle");
+    open->setText(tr("Edit README.md before committing"));
+    open->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    open->setArrowType(Qt::RightArrow);
+    open->setCheckable(true);
+    open->setAutoRaise(true);
+    col->addWidget(open);
+    auto* editor = new QPlainTextEdit(d);
+    editor->setObjectName("readme");
+    editor->setTabChangesFocus(true);
+    editor->setMinimumHeight(180);
+    editor->setPlaceholderText(tr("Reading README.md…"));
+    editor->setReadOnly(true);
+    editor->hide();
+    col->addWidget(editor);
+    auto* hint = new QLabel(tr("OPAD rewrites its own blocks at the next commit that changes the design; text outside them stays. "
+                               "The layout of the blocks is in Preferences > Version control."), d);
+    hint->setObjectName("secondary");
+    hint->setWordWrap(true);
+    hint->hide();
+    col->addWidget(hint);
+    auto loaded = std::make_shared<bool>(false);
+    const QString top = r.top;
+    connect(open, &QToolButton::toggled, d, [this, d, open, editor, hint, loaded, readme, top, files](bool on) {
+      open->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+      editor->setVisible(on);
+      hint->setVisible(on);
+      d->adjustSize();
+      if (!on || *loaded) return;
+      *loaded = true;
+      QStringList docs;
+      for (int i = 0; i < files->count(); ++i)
+        if (files->item(i)->checkState() == Qt::Checked) docs << files->item(i)->data(Qt::UserRole).toString();
+      auto text = std::make_shared<QString>();
+      QPointer<QPlainTextEdit> target(editor);
+      m_services.jobs()->quiet(tr("Reading README.md"), [text, top, docs](Progress) { *text = gitagent::previewReadme(top, docs); },
+                               [target, text, readme](bool ok, const QString& error) {
+                                 if (!target) return;
+                                 target->setReadOnly(false);
+                                 target->setPlaceholderText(ok ? tr("README.md is empty.") : tr("Could not read README.md: %1").arg(error));
+                                 if (!ok) return;
+                                 const QSignalBlocker quiet(target);
+                                 target->setPlainText(*text);
+                                 QObject::connect(target, &QPlainTextEdit::textChanged, target, [target, readme] { *readme = target->toPlainText(); });
+                               });
+    });
+  }
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, d);
   auto* run = new QPushButton(merging ? tr("Commit the merge") : tr("Commit"), d);
   run->setObjectName("primary");
@@ -581,7 +637,7 @@ void VersionControl::commit() {
   connect(message, &QPlainTextEdit::textChanged, d, valid);
   valid();
   connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
-  auto go = [this, d, files, message, amend, push, run] {
+  auto go = [this, d, files, message, amend, push, run, readme] {
     if (!run->isEnabled()) return;
     QStringList paths;
     for (int i = 0; i < files->count(); ++i)
@@ -590,7 +646,8 @@ void VersionControl::commit() {
     const bool amending = amend->isChecked(), pushing = push->isEnabled() && push->isChecked();
     QSettings().setValue("git/pushAfterCommit", push->isChecked());
     d->accept();
-    m_git->ensureIdentity([this, paths, text, amending, pushing] { runCommit(paths, text, amending, pushing); });
+    const QString edited = *readme;
+    m_git->ensureIdentity([this, paths, text, amending, pushing, edited] { runCommit(paths, text, amending, pushing, edited); });
   };
   connect(run, &QPushButton::clicked, d, go);
   auto* key = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Return")), d);
@@ -659,30 +716,40 @@ void VersionControl::commit() {
   message->setFocus();
 }
 
-void VersionControl::runCommit(const QStringList& files, const QString& message, bool amend, bool pushAfter) {
+void VersionControl::runCommit(const QStringList& files, const QString& message, bool amend, bool pushAfter, const QString& readme) {
   AppDocument* doc = m_services.document();
   if (doc->snapshotBusy()) {  // the suggestion's copy of the session is still being taken: Save waits for it
-    QTimer::singleShot(100, this, [this, files, message, amend, pushAfter] { runCommit(files, message, amend, pushAfter); });
+    QTimer::singleShot(100, this, [this, files, message, amend, pushAfter, readme] { runCommit(files, message, amend, pushAfter, readme); });
     return;
   }
   const QString rel = documentPath();
   const bool merging = m_git->repo().merging;
-  auto go = [this, files, message, amend, pushAfter, merging] {
+  auto go = [this, files, message, amend, pushAfter, merging, readme] {
     struct Out {
       QString hash;
       git::Objects objects;
+      QStringList readmeNotes;
     };
     auto out = std::make_shared<Out>();
     ++m_running;
-    m_git->job(tr("Committing"), [out, files, message, amend, merging](const git::Context& c, const git::RunOptions& o) {
+    const QString top = m_git->repo().top;
+    bool ignoreClean = !files.contains(QStringLiteral(".gitignore"));
+    for (const git::Entry& e : m_git->repo().status.entries) ignoreClean = ignoreClean && e.path != QLatin1String(".gitignore");
+    m_git->job(tr("Committing"), [out, files, message, amend, merging, top, ignoreClean, readme](const git::Context& c, const git::RunOptions& o) {
       git::RunOptions step = o;
       step.timeoutMs = 0;  // a big document takes a while to hash; Cancel still ends it
+      // README.md and the pictures of the documents going in (setting git/readme), committed with them; a merge's commit
+      // too (the driver kept ours of both: drawn again here from the merged document).
+      QStringList all = files;
+      if (o.progress) o.progress(tr("Updating README.md"), -1);
+      for (const QString& p : gitagent::refreshReadme(c, top, files, ignoreClean, &out->readmeNotes, o.cancelled, readme))
+        if (!all.contains(p)) all << p;
       if (o.progress) o.progress(tr("Adding the files"), -1);
-      git::check(c, QStringList{"add", "--"} + files, step);
+      git::check(c, QStringList{"add", "--"} + all, step);
       if (o.progress) o.progress(tr("Writing the commit"), -1);
       QStringList args{"commit", "-q", "-F", "-"};
       if (amend) args << "--amend";
-      if (!merging) args << "--" << files;
+      if (!merging) args << "--" << all;
       step.input = message.toUtf8();
       git::check(c, args, step);
       out->hash = git::revParse(c, "HEAD");
@@ -695,6 +762,7 @@ void VersionControl::runCommit(const QStringList& files, const QString& message,
         return done("commit", false, error);
       }
       say(tr("Committed %1: %2").arg(out->hash.left(7), message.section('\n', 0, 0)));
+      if (!out->readmeNotes.isEmpty()) say(tr("README.md: %1").arg(out->readmeNotes.join(QStringLiteral("; "))));
       if (out->objects.looseKiB > kPackKiB)  // a big document adds about its size per commit until git packs it
         say(tr("The repository holds %1 MB in loose objects: packing them saves space and makes git faster.").arg(out->objects.looseKiB / 1024),
                          tr("Pack"), [this] { pack(); }, 0);
@@ -1063,9 +1131,19 @@ void VersionControl::runMerge(std::shared_ptr<Incoming> in) {
     o.timeoutMs = 0;  // the driver on a big document
     ++m_running;
     m_disk->expect();  // what git writes meanwhile is this merge's: no card about it
-    m_git->command(tr("Merging %1").arg(in->label), {"merge", "--no-edit", in->target}, [this, in](const git::Result& r) {
+    const QString before = m_git->repo().status.oid, top = m_git->repo().top;
+    m_git->command(tr("Merging %1").arg(in->label), {"merge", "--no-edit", in->target}, [this, in, before, top](const git::Result& r) {
       --m_running;
       m_disk->adopt();  // the file as git left it comes in
+      if (r.ok() && gitagent::readmeEnabled()) {  // README.md and the pictures drawn again from the merged documents
+        auto notes = std::make_shared<QStringList>();
+        m_git->job(tr("Updating README.md"), [before, top, notes](const git::Context& c, const git::RunOptions& o) {
+          gitagent::readmeAfterMerge(c, top, before, notes.get(), o.cancelled);
+        }, [this, notes](bool ok, const QString& error) {
+          if (!ok && error != "cancelled") failed(tr("README.md"), error);
+          else if (!notes->isEmpty()) say(tr("README.md: %1").arg(notes->join("; ")));
+        });
+      }
       if (!r.ok()) {
         if (!r.cancelled) failed(tr("Could not merge %1").arg(in->label), r.error());
         if (r.out.contains("CONFLICT") && r.out.contains(m_git->repo().rel.toUtf8()))  // the document itself: decided here (UI-63)

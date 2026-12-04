@@ -137,7 +137,8 @@ class VersionControl : public QObject {
   QStringList m_asked;  // the questions asked (benches)
   // Unsaved changes saved, uncommitted ones of the document committed (or let through when `anyway`), then `then`.
   void whenClean(const QString& what, std::function<void()> then, bool commitAllowed = true);
-  void runCommit(const QStringList& files, const QString& message, bool amend, bool pushAfter);
+  // readme (not null): README.md's text as the user edited it in the dialog, written over OPAD's at the commit.
+  void runCommit(const QStringList& files, const QString& message, bool amend, bool pushAfter, const QString& readme = QString());
   void runPush(const QString& remote, bool warned);
   void addRemote(std::function<void(const QString&)> then);
   void incoming(const QString& target, const QString& label, bool fetchFirst);
