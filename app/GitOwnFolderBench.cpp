@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QTimer>
 #include <algorithm>
 #include <memory>
@@ -336,7 +337,9 @@ OPAD_BENCH(OPAD_BENCH_OWN_FOLDER_LINKED, own_folder_linked) {
         const auto& entries = git->repo().status.entries;
         if (std::none_of(entries.begin(), entries.end(), [](const git::Entry& e) { return e.kind == '?' && (e.path == "assets/" || e.path == "assets/part.step"); }))
           return;  // the status read after the .gitignore changed
-        check(text.contains("# linked by " + git->repo().rel + "\n!/assets/part.step\n"), "the .gitignore keeps assets/part.step tracked for " + git->repo().rel);
+        // (its README picture, .opad/previews/model.png, may come first in the same section)
+        const QRegularExpression section("# linked by " + QRegularExpression::escape(git->repo().rel) + "\n(!/[^\n]*\n)*!/assets/part\\.step\n");
+        check(section.match(text).hasMatch(), "the .gitignore keeps assets/part.step tracked for " + git->repo().rel);
         check(git::ignoredBy(text, "part-export.step") && !git::ignoredBy(text, "assets/part.step"), "STEP exports ignored, the linked STEP not");
         check(git->trackedRuns() > 0, QStringLiteral("kept by %1 quiet job(s)").arg(git->trackedRuns()));
         return finish(st->ok);
