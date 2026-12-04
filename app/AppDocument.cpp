@@ -698,12 +698,35 @@ opad::json AppDocument::commitRemoval(opad::design::Removal&& removal, const QSt
   if (gone.empty() && appended == 0) return report;
   ids.clear();
   for (const auto& r : gone) ids.push_back(r.op.id);
-  m_undo.push_back(Step{label, appended, {}, std::move(gone), std::move(ids)});
+  m_undo.push_back(Step{label, appended, {}, std::move(gone), std::move(ids), {}, {}});
   m_redo.clear();
   while (static_cast<int>(m_undo.size()) > m_undoLimit) m_undo.erase(m_undo.begin());
   emit undoChanged();
   refresh("delete", label);  // a roll-back to a deleted op ends there
   return report;
+}
+
+size_t AppDocument::commitBodyCleanup(const std::vector<std::string>& keys, const QString& label) {
+  if (m_capturing) throw opad::Error("Document snapshot is in progress; try again shortly.");
+  if (browse) throw opad::Error("Viewer mode: save the file as an OPAD document to edit it.");
+  if (readOnly) throw opad::Error("This document is open read-only: save a copy to edit it.");
+  if (designBusy) throw opad::Error("The document is busy; try again shortly.");
+  std::vector<opad::RemovedBody> gone = doc.take_bodies(keys);  // moved, not copied: cheap on the UI thread
+  if (gone.empty()) return 0;
+  const size_t n = gone.size();
+  std::vector<std::string> taken;
+  for (const auto& r : gone) taken.push_back(r.entry.key);
+  Step s{label, 0, {}, {}, {}, {}, {}};
+  s.bodies = std::move(gone);
+  s.bodyKeys = std::move(taken);
+  m_undo.push_back(std::move(s));
+  m_redo.clear();
+  while (static_cast<int>(m_undo.size()) > m_undoLimit) m_undo.erase(m_undo.begin());
+  ++m_storeEdits;
+  m_next = {false, {}};  // the model is the same: nothing to redraw
+  refreshLook("optimize", label);
+  emit undoChanged();
+  return n;
 }
 
 void AppDocument::dropRollback() {  // another document: no roll-back of the user's or an editor's
@@ -925,7 +948,7 @@ void AppDocument::recordStep(const QString& label, size_t opsBefore) {
     m_resume.clear();
     emit message(tr("Rolled forward to the end of the timeline: new steps are added there."));
   }
-  m_undo.push_back(Step{label, doc.ops.size() - opsBefore, {}, {}, {}});
+  m_undo.push_back(Step{label, doc.ops.size() - opsBefore, {}, {}, {}, {}, {}});
   m_redo.clear();
   while (static_cast<int>(m_undo.size()) > m_undoLimit) m_undo.erase(m_undo.begin());
   emit undoChanged();
@@ -968,6 +991,11 @@ void AppDocument::undo(int steps) {
     look = look && s.removed.empty() && viewOnly(s.ops);
     if (!s.removed.empty()) doc.reinsert_ops(std::move(s.removed));  // the deleted ops back where they stood
     s.removed.clear();
+    if (!s.bodyKeys.empty()) {  // a clean-up: its entries back where they stood
+      doc.put_bodies(std::move(s.bodies));
+      s.bodies.clear();
+      --m_storeEdits;
+    }
     m_redo.push_back(std::move(s));
   }
   if (local) m_next = {false, std::move(nodes)};
@@ -989,6 +1017,10 @@ void AppDocument::redo(int steps) {
     local = local && s.removedIds.empty() && touches(s.ops, 0, nodes);
     look = look && s.removedIds.empty() && viewOnly(s.ops);
     if (!s.removedIds.empty()) s.removed = doc.remove_ops(s.removedIds);
+    if (!s.bodyKeys.empty()) {
+      s.bodies = doc.take_bodies(s.bodyKeys);
+      ++m_storeEdits;
+    }
     s.count = s.ops.size();
     doc.restore_ops(std::move(s.ops));
     s.ops.clear();
@@ -1028,6 +1060,7 @@ void AppDocument::markSaved() {
   m_savedIds.clear();
   for (const auto& o : doc.ops) m_savedIds.push_back(o.id);
   m_savedBodies = doc.body_count();
+  m_savedStoreEdits = m_storeEdits;
   doc.dirty = false;
 }
 
@@ -1036,7 +1069,8 @@ void AppDocument::updateDirty() {
   // Entries left behind by an undone import or feature are not a change: the same log refers to the same bodies.
   bool same = doc.ops.size() == m_savedIds.size();
   for (size_t i = 0; same && i < m_savedIds.size(); ++i) same = doc.ops[i].id == m_savedIds[i];
-  doc.dirty = !same;
+  // A clean-up (commitBodyCleanup) changes the file though not the log: dirty until saved, or undone back to the saved store.
+  doc.dirty = !same || m_storeEdits != m_savedStoreEdits;
 }
 
 bool AppDocument::touches(const std::vector<opad::Op>& ops, size_t from, std::vector<std::string>& nodes) {
@@ -1172,7 +1206,7 @@ opad::MergePlan AppDocument::mergeDisk(DiskRead&& read, const QString& label) {
   const bool removals = std::any_of(m_undo.begin(), m_undo.end(), [](const Step& s) { return !s.removedIds.empty(); });  // they stood among ops it moved
   if (plan.shared || covered > mine || removals) m_undo.clear();
   else if (covered == mine && !plan.appended) m_undo.erase(m_undo.begin(), m_undo.begin() + static_cast<std::ptrdiff_t>(at));
-  else if (covered == mine && plan.incoming) m_undo.insert(m_undo.begin() + static_cast<std::ptrdiff_t>(at), Step{label, plan.incoming, {}, {}, {}});
+  else if (covered == mine && plan.incoming) m_undo.insert(m_undo.begin() + static_cast<std::ptrdiff_t>(at), Step{label, plan.incoming, {}, {}, {}, {}, {}});
   while (static_cast<int>(m_undo.size()) > m_undoLimit) m_undo.erase(m_undo.begin());
   m_redo.clear();
   m_savedIds.clear();  // the file's state: everything but the unsaved ops, now last

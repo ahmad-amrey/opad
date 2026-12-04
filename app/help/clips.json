@@ -7285,6 +7285,134 @@
      "caption": "{fixed:enter}: fewer triangles, the same shape"
     }
    ]
+  },
+  {
+   "id": "file.size",
+   "duration": 5.0,
+   "view": "iso",
+   "items": [
+    {
+     "use": "isoScene",
+     "args": {
+      "area": [
+       -16,
+       -12,
+       16,
+       12
+      ]
+     }
+    },
+    {
+     "el": "camera",
+     "center": [
+      -11,
+      0
+     ],
+     "zoom": 0.85
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       0,
+       0,
+       20,
+       14
+      ],
+      "round": 2
+     },
+     "holes": [
+      {
+       "circle": [
+        4,
+        0,
+        3
+       ]
+      }
+     ],
+     "height": 6
+    },
+    {
+     "el": "card",
+     "screen": [
+      0.03,
+      0.05
+     ],
+     "w": 170,
+     "title": "File size",
+     "button": "Clean up",
+     "press": 3.0,
+     "from": 0.3,
+     "to": 3.4,
+     "rows": [
+      [
+       "Point cloud: unused",
+       "117.7 MB"
+      ],
+      [
+       "Earlier results",
+       "15.0 MB"
+      ],
+      [
+       "In use",
+       "2.6 MB"
+      ],
+      {
+       "check": true,
+       "text": "Unused entries"
+      },
+      {
+       "check": true,
+       "text": "Earlier results replaced by later changes"
+      }
+     ],
+     "hl": -1,
+     "keys": [
+      [
+       1.0,
+       {
+        "hl": 0
+       }
+      ],
+      [
+       2.2,
+       {
+        "hl": 3
+       }
+      ],
+      [
+       2.9,
+       {
+        "hl": -1
+       }
+      ]
+     ]
+    },
+    {
+     "el": "label",
+     "screen": [
+      0.03,
+      0.93
+     ],
+     "box": "bg2",
+     "text": "Removed 65 body entries: the file will be 2.7 MB once saved.",
+     "from": 3.1
+    }
+   ],
+   "steps": [
+    {
+     "to": 1.6,
+     "caption": "The biggest entries first, with what uses them"
+    },
+    {
+     "to": 3.0,
+     "caption": "Clean up takes out what nothing uses"
+    },
+    {
+     "to": 5.0,
+     "caption": "Save to shrink the file; Undo puts it all back"
+    }
+   ]
   }
  ]
 }

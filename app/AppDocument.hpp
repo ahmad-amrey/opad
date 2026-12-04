@@ -131,6 +131,10 @@ class AppDocument : public QObject {
   // removal brings is appended, as one undo step; undo puts them back where they stood, byte for byte. Returns the
   // plan's report ({"errors": [...]}: later features that fail without them).
   opad::json commitRemoval(opad::design::Removal&& removal, const QString& label);
+  // Reduce file size (opad/doc_size.hpp, planned on a worker): the body entries `keys` names leave the store as one undo
+  // step (the op log is untouched); undo puts them back where they stood, redo takes them again. The document is then
+  // dirty until saved. Returns how many entries went.
+  size_t commitBodyCleanup(const std::vector<std::string>& keys, const QString& label);
   // Roll-back: the scene is replayed up to (not including) this op. Editing a feature or a sketch shows the
   // model as it was when that op was computed, which is what its references mean. Empty = the whole log.
   void setRollback(const std::string& opId);
@@ -329,7 +333,10 @@ class AppDocument : public QObject {
     std::vector<opad::Op> ops;   // the ops themselves while it sits on the redo stack
     std::vector<opad::RemovedOp> removed;  // ops it deleted for good (before appending), while on the undo stack
     std::vector<std::string> removedIds;   // the same, by id (redo deletes them again)
+    std::vector<opad::RemovedBody> bodies;  // body entries it took out of the store, while on the undo stack
+    std::vector<std::string> bodyKeys;      // the same, by key (redo takes them again)
   };
+  int m_storeEdits = 0, m_savedStoreEdits = 0;  // body-store clean-ups in effect, and at the last save/load
   void disposeOld();  // the document and scene being replaced, to a worker (moved out: both are empty afterwards)
   void recordStep(const QString& label, size_t opsBefore);
   void swapIn(opad::Document& document, opad::Scene& resolved, size_t before, const QString& label, const char* cause, bool look);
