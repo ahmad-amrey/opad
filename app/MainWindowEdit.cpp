@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDateTime>
 #include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
@@ -13,6 +14,7 @@
 #include <functional>
 #include <set>
 
+#include "AgentSentences.hpp"
 #include "CommandHelp.hpp"
 #include "I18n.hpp"
 #include "Icons.hpp"
@@ -23,6 +25,7 @@ void MainWindow::buildEditActions() {
   addAction("edit.undo", tr("&Undo"), "rollLeft", QKeySequence::Undo, [this] {
     if (m_annotationEditor) return m_annotationEditor->undo();  // its strokes; the document waits for Save
     if (m_design->sketchActive()) return m_design->sketch()->undo();  // a sketch has its own history until it is finished
+    if (areaHistory()) return (void)areaCommand("edit.undo");  // an area's mode (Edit point cloud's strokes)
     if (m_design->featureActive()) return (void)m_design->undoPick();  // a feature's panel: its last pick (UI-116)
     if (m_design->ownsSelection() || m_design->busy()) return;
     m_doc->undo();
@@ -30,6 +33,7 @@ void MainWindow::buildEditActions() {
   QAction* redo = addAction("edit.redo", tr("&Redo"), "rollRight", QKeySequence::Redo, [this] {
     if (m_annotationEditor) return m_annotationEditor->redo();
     if (m_design->sketchActive()) return m_design->sketch()->redo();
+    if (areaHistory()) return (void)areaCommand("edit.redo");
     if (m_design->ownsSelection() || m_design->busy()) return;
     m_doc->redo();
   });
@@ -186,11 +190,29 @@ void MainWindow::buildTimelineMenu(QMenu& menu, const std::string& requestedId) 
     if (QAction* a = action(id); a && (std::string(id) != "timeline.rollForward" || m_doc->rolledBack())) menu.addAction(a);
 }
 
+bool MainWindow::areaHistory(bool* canUndo, bool* canRedo) const {
+  if (!m_areasReady) return false;
+  bool u = false, r = false;
+  for (AreaController* area : m_areas)
+    if (area->history(u, r)) {
+      if (canUndo) *canUndo = u;
+      if (canRedo) *canRedo = r;
+      return true;
+    }
+  return false;
+}
+
 void MainWindow::updateUndoActions() {
   QAction* u = action("edit.undo");
   QAction* r = action("edit.redo");
   if (!u || !r) return;
-  if(m_design && m_design->sketchActive()) {
+  bool areaUndo = false, areaRedo = false;
+  if (areaHistory(&areaUndo, &areaRedo)) {  // an area's mode keeps its own history (Edit point cloud)
+    u->setEnabled(areaUndo);
+    r->setEnabled(areaRedo);
+    u->setText(tr("&Undo"));
+    r->setText(tr("&Redo"));
+  } else if(m_design && m_design->sketchActive()) {
     const auto* sketch=m_design->sketch();
     u->setEnabled(sketch->canUndo());r->setEnabled(sketch->canRedo());
     u->setText(tr("&Undo"));r->setText(tr("&Redo"));
@@ -216,7 +238,7 @@ QMenu* MainWindow::historyMenu(bool undo) {
   menu->setObjectName(undo ? "undoSteps" : "redoSteps");
   connect(menu, &QMenu::aboutToShow, this, [this, menu, undo] {
     menu->clear();
-    const bool document = m_doc->hasDocument && !m_annotationEditor && !m_design->sketchActive() && !m_design->ownsSelection() && !m_design->busy();
+    const bool document = m_doc->hasDocument && !m_annotationEditor && !m_design->sketchActive() && !m_design->ownsSelection() && !m_design->busy() && !areaHistory();
     const QStringList steps = document ? (undo ? m_doc->undoLabels() : m_doc->redoLabels()) : QStringList();
     if (steps.isEmpty()) {
       menu->addAction(action(undo ? "edit.undo" : "edit.redo"));
@@ -349,6 +371,7 @@ void MainWindow::selectOpTargets(const std::string& opId) {
   if (!m_propsPanel->isVisible()) return;  // pinned open: show the operation itself
   m_propsPanel->setContext(QString::fromStdString(opId.substr(0, 8)));
   m_props->setSubject({{}, opId});
-  m_props->showEntity(m_timeline->describe(*op), QString::fromUtf8("%1 · %2").arg(QString::fromStdString(d.value("by", "")), i18n::localTime(d.value("ts", ""))),
+  // Who and when: "Claude (AI) · 14:02" for an AI assistant's step (its name saved as ai_client), a person's as saved.
+  m_props->showEntity(m_timeline->describe(*op), agentsay::authorLine(d, QDateTime::currentDateTime()),
                       QString::fromStdString(opId.substr(0, 8)), d);
 }

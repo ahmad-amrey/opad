@@ -76,14 +76,19 @@ struct SkConstraint {
     Diameter,       // [circle|arc]
     Angle,          // [line, line], between their directions p0->p1, 0..pi
     ArcLength,      // [arc], counter-clockwise length
-    Offset          // [source curve, ..., offset curve, ...] (an offset relationship): the first `sources` refs offset by
+    Offset,         // [source curve, ..., offset curve, ...] (an offset relationship): the first `sources` refs offset by
                     // `value` (negative: the other side) gave the rest. Held like Rigid (the curves keep their shape and move
                     // and turn together); a new value rebuilds the offset curves from the sources (refresh_offsets)
+    MajorRadius,    // [ellipse]: its centre to the end of its major axis (p[0] to p[1])
+    MinorRadius     // [ellipse]: its minor half-axis (r)
   };
   int id = 0;
   Type type = Type::Coincident;
   std::vector<int> refs;
   std::vector<int> anchors; // stable endpoint point IDs for spline continuity constraints
+  int num = 0;            // dimensions: the document-wide number of its name, d<num> (dimensions.hpp), never given twice in
+                          // a document; 0 = not numbered yet (made by code that does not know the document, or a file from
+                          // before document-wide names, whose expressions name the sketch's own dimensions d<id>)
   double value = 0;       // dimensions: the evaluated value the solver drives to
   std::string expr;       // dimensions: the expression as typed ("width / 2", "12 mm"); empty = plain value
   bool reference = false; // measured after solving; never removes a degree of freedom
@@ -151,6 +156,12 @@ json solved_geometry(const json& sketch_op_data);
 // picture by its length and samples of its bytes, never the megabytes themselves, every other field as it is.
 std::string geometry_stamp(const json& geometry);
 double dimension_value(const Sketch& sk, const SkConstraint& c);
+// What expressions call a dimension: its document-wide name d<num>, or d<id> while it has no number (a file from before
+// document-wide names, dimensions.hpp), which only its own sketch knows.
+std::string dimension_name(const SkConstraint& c);
+// `params` (a parameter table, with the dimensions of other sketches when it comes from scene_parameters or a regeneration)
+// plus the sketch's own dimensions under their names, from their expressions (reference ones and plain values as values);
+// those replace another sketch's definition of the name. Throws when a document parameter has one of the names.
 ParamTable sketch_parameters(const Sketch& sk, const ParamTable& params = {});
 // Every dimension's value from its expression; then every offset relationship whose value changed rebuilds its curves
 // (refresh_offsets, sketch_modify.hpp), so whatever solves next holds the new shape. Throws when an offset cannot be made.

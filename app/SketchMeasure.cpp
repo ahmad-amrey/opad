@@ -258,9 +258,11 @@ QString SketchEditor::constraintTip(int id) const {
     case CT::Offset:
       name = tr("Offset distance"), does = tr("Keeps the offset copy at this distance from its chain, as one rigid piece");
       break;
+    case CT::MajorRadius: name = tr("Major radius dimension"), does = tr("Holds the ellipse's major radius"); break;
+    case CT::MinorRadius: name = tr("Minor radius dimension"), does = tr("Holds the ellipse's minor radius"); break;
   }
   if (c->is_dimension()) {
-    name = tr("%1: %2").arg(name, dimensionText(*c));
+    name = tr("%1 %2: %3").arg(name, dimensionName(*c), dimensionText(*c));  // "Diameter dimension d4: 80 mm": the name other values use
     if (c->reference) does = tr("Measured only (a reference dimension): it never drives the sketch");
   }
   QStringList held;
@@ -274,9 +276,18 @@ QString SketchEditor::constraintTip(int id) const {
   return lines.join('\n');
 }
 
+// Trim, Extend and Split hover the curve under a badge (their clicks take the curve, SketchEditor::hitTest), but the badge
+// is named all the same: a hover-only test at the pointer.
+int SketchEditor::tipTarget() const {
+  if (!m_active || !m_inView) return 0;
+  if (m_hover.kind == Hit::Dimension) return m_hover.id;
+  if (m_tool == "trim" || m_tool == "extend" || m_tool == "split") return constraintAt(m_lastU, m_lastV).id;
+  return 0;
+}
+
 // The hover moved onto a constraint, or off one: the status bar names it at once, the tooltip follows after a rest.
 void SketchEditor::hoverTip() {
-  const int id = m_active && m_hover.kind == Hit::Dimension ? m_hover.id : 0;
+  const int id = tipTarget();
   if (id == m_tipShown) return;
   m_tipShown = id;
   m_tipTimer.stop();

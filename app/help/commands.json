@@ -366,9 +366,9 @@
   {
    "id": "file.export",
    "title": "Export",
-   "summary": "Writes the selection or the whole design to STEP, STL, OBJ, GLB, DXF, SVG, DWG, PDF or PNG.",
-   "details": "Choose the format and what to include in the dialog, then where the file goes. Mesh formats are tessellated from the exact shapes; the 2D formats write drawings and sketches, or a 2D view of solids with hidden lines.",
-   "keywords": ["save as step", "stl", "dxf", "svg", "write file", "output"],
+   "summary": "Writes the selection or the whole design to STEP, STL, 3MF, OBJ, PLY, GLB, DXF, SVG, DWG, PDF or PNG.",
+   "details": "Choose the format and what to include in the dialog, then where the file goes. Mesh formats are tessellated from the exact shapes and can be placed for printing: turned so the chosen side is up, or the selected face lies on the bed, dropped onto the bed and centred on it. The 2D formats write drawings and sketches, or a 2D view of solids with hidden lines.",
+   "keywords": ["save as step", "stl", "3mf", "dxf", "svg", "write file", "output", "3d print", "orient", "build plate"],
    "requires": "Open or create a document first."
   },
   {
@@ -1536,9 +1536,17 @@
    "id": "inspect.printcheck",
    "title": "Print check",
    "summary": "Checks a part for 3D printing: overhangs, build-plate contact and thin walls.",
-   "details": "Works on solids and on meshes such as STL and 3MF. It runs as the panel opens and again whenever the model changes, and lists each finding; on the part overhangs turn amber and thin walls red, seen through the model like a selection, until the panel closes. A clicked finding is selected.",
+   "details": "Works on solids and on meshes such as STL and 3MF. It runs as the panel opens and again whenever the model changes, and lists each finding; on the part overhangs turn amber and thin walls red, seen through the model like a selection, until the panel closes. A thin wall names the features whose surfaces come too close, and clicking it selects both sides; the sharp edge where a pocket comes out of a slanted face is not counted as a wall.",
    "keywords": ["3d print", "overhang", "support", "wall thickness", "stl"],
    "requires": "Open or create a document first; not available while a sketch is open."
+  },
+  {
+   "id": "inspect.deviation",
+   "title": "Deviation",
+   "summary": "Shows how far a measured body, such as a 3D scan or a printed part, lies from a reference as a colour map with statistics.",
+   "details": "Pick the measured body, then the reference (or select both first). Each sampled point gets its signed distance to the reference: green within the tolerance, yellow to red where material was added, cyan to blue where it is missing. The panel lists the mean, median, RMS, the largest deviations and the share within tolerance, with a histogram and the worst spots, which are pinned on the model; rest the mouse on the map to read a spot and click to pin it. Best fit aligns the measured body onto the reference first as a preview you accept or discard.",
+   "keywords": ["scan", "compare surfaces", "colour map", "reverse engineering", "print accuracy", "best fit", "tolerance"],
+   "requires": "Open a document with two bodies first; not available while a sketch is open."
   },
   {
    "id": "inspect.pin",
@@ -1898,6 +1906,13 @@
    "keywords": ["update", "automatic", "notify", "new version", "privacy"]
   },
   {
+   "id": "help.devBuilds",
+   "title": "Offer development builds",
+   "summary": "Offers the builds of the development branch too, not only the releases.",
+   "details": "Each change merged into the development branch is published as a development build: a release candidate while its version is not released yet. With this on, the update check offers the newest build newer than yours, a release when one is newest. Turn it off to be offered releases only.",
+   "keywords": ["update", "development", "release candidate", "beta", "channel", "dev branch"]
+  },
+  {
    "id": "help.about",
    "title": "About OPAD",
    "summary": "Shows the OPAD version, its licence and the libraries it is built on.",
@@ -2210,7 +2225,7 @@
    "id": "design.fillet",
    "title": "Fillet",
    "summary": "Rounds edges.",
-   "details": "Pick the edges, then drag the arrow on the first edge or type the radius; edges that meet tangentially are rounded together. By rule… in the panel, or Select similar, picks every similar edge at once.",
+   "details": "Pick the edges, or a face to round all its edges, then drag the arrow on the first edge or type the radius; edges that meet tangentially are rounded together. By rule… in the panel, or Select similar, picks every similar edge at once.",
    "keywords": ["round", "radius", "blend edge"],
    "requires": "Open or create a document first."
   },
@@ -2218,7 +2233,7 @@
    "id": "design.chamfer",
    "title": "Chamfer",
    "summary": "Bevels edges.",
-   "details": "Pick the edges, then drag the arrow on the first edge or type the distance, or two distances (Type) for an unequal bevel. Chamfers break sharp edges and ease assembly.",
+   "details": "Pick the edges, or a face to bevel all its edges, then drag the arrow on the first edge or type the distance, or two distances (Type) for an unequal bevel. Chamfers break sharp edges and ease assembly.",
    "keywords": ["bevel", "edge break", "angle edge"],
    "requires": "Open or create a document first."
   },
@@ -2257,8 +2272,8 @@
   {
    "id": "design.scale",
    "title": "Scale",
-   "summary": "Resizes bodies uniformly.",
-   "details": "Set the factor: 2 doubles, 0.5 halves. Scale about the origin or about each body's centre of mass.",
+   "summary": "Resizes bodies and meshes: by a factor, a percentage, per axis or to a size.",
+   "details": "Choose Scale by: a factor (2 doubles, 0.5 halves), a percent, a factor for each axis, or a size in millimetres for X, Y or Z (Lock proportions scales the other axes alike). Scale about the origin, each body's centre, or the middle of its bottom so it stays on the bed. Meshes stay meshes.",
    "keywords": ["resize", "enlarge", "shrink", "factor"],
    "requires": "Open or create a document first."
   },
@@ -2266,7 +2281,7 @@
    "id": "design.combine",
    "title": "Combine",
    "summary": "Joins, cuts or intersects bodies.",
-   "details": "Pick the target body (more through the Target bodies box), then the tool bodies, and choose the operation. Keep tools leaves the tool bodies in place after the cut.",
+   "details": "Pick the target body (more through the Target bodies box), then the tool bodies, and choose the operation. Keep tools leaves the tool bodies in place after the cut. With a mesh among the bodies (an STL, OBJ, 3MF or PLY) the result is a mesh: solids are meshed at Mesh tolerance; a mesh with holes is refused until Repair mesh closes it.",
    "keywords": ["boolean", "union", "subtract", "intersect", "merge"],
    "requires": "Open or create a document first."
   },
@@ -2274,7 +2289,7 @@
    "id": "design.split",
    "title": "Split body",
    "summary": "Cuts bodies in two along a plane.",
-   "details": "Pick the bodies, then click the splitting plane in the view: an origin or a construction plane (a planar face through the Splitting plane box). Each body becomes two bodies in place, which you can then move, hide or delete.",
+   "details": "Pick the bodies, then click the splitting plane in the view: an origin or a construction plane (a planar face through the Splitting plane box). Each body becomes two bodies in place, which you can then move, hide or delete; Keep above or below keeps one side only. A closed mesh's cut is capped, so both halves stay printable.",
    "keywords": ["cut in half", "divide", "separate", "slice"],
    "requires": "Open or create a document first."
   },
@@ -2322,9 +2337,17 @@
    "id": "design.align",
    "title": "Align",
    "summary": "Puts a point, edge or face of bodies or components onto another point, edge, face or plane, moving and turning them as one.",
-   "details": "Pick the bodies or components, then what to align them by and where it goes: a face onto a face or a plane (the two come to face each other; Flip lays them flush), an edge or axis along another, or a point onto a point, a line or a plane. Motion keeps it to a move or to a turn only, Offset leaves a gap from the plane, and Turn about it spins them about the line or the plane's normal. Nothing is rebuilt: the objects move by their placement, keep their geometry, and stay aligned when the face or edge they were put on changes.",
-   "keywords": ["mate", "position", "place", "flush", "face to face", "snap to face"],
+   "details": "Pick the bodies or components, then what to align them by and where it goes: a face onto a face or a plane (the two come to face each other; Flip lays them flush), an edge or axis along another, or a point onto a point, a line or a plane. Motion keeps it to a move or to a turn only, Offset leaves a gap from the plane and Turn about it spins them about the line or the plane's normal; nothing is rebuilt, and they stay aligned when the face or edge they were put on changes. 3-2-1 steps fixes the rest in order, a primary plane, then a secondary line or plane that keeps it, then a tertiary point or plane that keeps both, and the panel says what is still free. On a scan (a mesh) a click fits a plane or an axis around the triangle clicked, resting the pointer near an edge offers the crease where its two flats meet, and Point pairs puts the scan on its CAD body from points clicked in turn, one on the bodies and its match on the target, taking the best move from three pairs on, leaving out a pair picked far off the others, {fixed:esc} taking back the last pick.",
+   "keywords": ["mate", "position", "place", "flush", "face to face", "snap to face", "point pairs", "register", "registration", "best fit", "n-point", "3-2-1", "crease"],
    "requires": "Open or create a document first; not available while a sketch is open."
+  },
+  {
+   "id": "design.alignScan",
+   "title": "Align scan to axes",
+   "summary": "Stands a mesh body or point cloud, such as a 3D scan, on the XY plane: its base flat down, the long side of its outline along X, its box centred on the origin.",
+   "details": "Select the scan and start: OPAD finds its flats from the facets' normals, fits the largest one it stands on as the base; when the normals show no flat (a point cloud, a noisy scan) it fits the dominant plane by the points' positions, and a scan with no flat at all is aligned by its principal axes. Square to outline turns it so the smallest rectangle round its outline lies along X and Y, and the From row shows that size and how far it turned; switch it off to line the walls up with X instead. Next base and Next X offer the other candidates, Flip stands it the other way up and Box centre puts the middle of its box on the origin. Press {fixed:enter} to keep it: it is an Align step, and the fit is kept with it.",
+   "keywords": ["scan", "3d scan", "stl", "mesh", "point cloud", "level", "square up", "square to outline", "orient", "register", "best fit plane", "align to axes"],
+   "requires": "Select a mesh body or a point cloud first (a scan, an STL or an OBJ)."
   },
   {
    "id": "design.remove",
@@ -2450,8 +2473,8 @@
    "id": "sketch.select",
    "title": "Select",
    "summary": "Selects, drags and edits sketch geometry; double-click a dimension to change it.",
-   "details": "Dragging moves geometry while the constraints keep holding. {fixed:del} deletes the selection and Construction ({key:sketch.construction}) makes it construction geometry.",
-   "keywords": ["pick", "drag", "edit", "pointer"],
+   "details": "Dragging moves geometry while the constraints keep holding; a drag on empty space draws a box or, with Selection window set to Lasso in the panel, a freehand lasso: rightwards it selects what lies wholly inside, leftwards what it touches. {fixed:del} deletes the selection and Construction ({key:sketch.construction}) makes it construction geometry.",
+   "keywords": ["pick", "drag", "edit", "pointer", "lasso", "window", "box select"],
    "requires": "Only while a sketch is open: start one with New sketch."
   },
   {
@@ -2574,17 +2597,24 @@
   },
   {
    "id": "tools.ai",
-   "title": "AI integration",
-   "summary": "Connects an AI client to this window step by step, and sets what an agent may change and follows its activity.",
-   "details": "Connect an AI client registers OPAD in Claude Code, Claude Desktop or Codex with one click, shows each client's state (connected, not connected, registered for another OPAD, its program missing) and lists the four steps: connect, restart the client, allow access, ask. Choose whether an agent may make design edits and exports, or copy the MCP configuration for another client. The status bar's AI chip opens the same dialog, on Connect an AI client while no client is connected.",
-   "keywords": ["agent", "MCP", "assistant", "AI", "Claude", "Claude Code", "Claude Desktop", "Codex", "connect"]
+   "title": "AI assistants",
+   "summary": "Connects an AI app such as Claude Desktop, Claude Code or Codex to your designs with one button, and chooses what it may do.",
+   "details": "Each AI app on this computer shows whether it is connected; after Connect its card says what is left: restart the app, then a first question to ask, and the status line turns green by itself once it connects. For any other AI app, Copy setup message copies one message to paste into its chat, and its assistant adds OPAD by itself. What it may do is one choice, Nothing, Look only or Look and edit, as on the AI chip; every change is a normal step you can undo. Details has the program paths, the raw settings and who is connected now.",
+   "keywords": ["AI", "assistant", "Claude", "Claude Code", "Claude Desktop", "Codex", "MCP", "agent", "connect"]
   },
   {
    "id": "tools.agentActivity",
-   "title": "Agent activity",
-   "summary": "Shows what a connected AI agent is doing, with a button that stops its work.",
-   "details": "The panel lists the agent's requests as they come, and Follow changes shows its edits in the view. Stop agent work ends what it started.",
-   "keywords": ["agent", "AI", "MCP", "log", "stop"]
+   "title": "AI activity",
+   "summary": "Shows, in plain words, what a connected AI assistant looked at and changed.",
+   "details": "Each change reads as what was done, with your part and step names: hover it to light up its part, Show frames it, and Undo takes it back while it is the latest step. Lookups fold into one line, a picture the assistant took shows as a thumbnail, and anything that needs you is marked in amber with one button. Zoom to its changes frames each change as it is applied, and Stop ends unfinished work. The panel never opens by itself; the AI chip shows a count of new changes.",
+   "keywords": ["AI", "assistant", "activity", "Claude", "Codex", "agent", "log", "stop"]
+  },
+  {
+   "id": "tools.agentStop",
+   "title": "Stop AI work",
+   "summary": "Stops what an AI assistant is doing and removes its preview; changes it already made stay.",
+   "details": "Stop cancels the assistant's unfinished work and drops a preview it is showing. The assistant stays connected, and changes it already made stay in the document, where Undo removes them. It is also in the AI chip's menu and the AI activity panel.",
+   "keywords": ["AI", "assistant", "stop", "cancel", "Claude", "Codex", "agent"]
   },
   {
    "id": "tools.fileTypes",
@@ -2796,8 +2826,8 @@
   {
    "id": "sketch.offset",
    "title": "Offset",
-   "summary": "Copies a connected chain of curves at a distance; drag the arrow or type it.",
-   "details": "Click one curve and the whole connected chain is taken. Drag the arrow, or type the distance, then apply; negative goes to the other side.",
+   "summary": "Copies curves or chains of curves at a distance; drag the arrow or type it.",
+   "details": "Click a curve and its chain comes along: on through corners, and where curves branch only into the one that runs straight on. Click a picked curve to leave it out. Drag the arrow, or type the distance, then apply; negative goes to the other side.",
    "keywords": ["parallel copy", "wall", "inset", "outset"],
    "requires": "Only while a sketch is open: start one with New sketch."
   },
@@ -2805,8 +2835,8 @@
    "id": "sketch.mirror",
    "title": "Mirror",
    "summary": "Mirrors curves about a line.",
-   "details": "Select the curves to mirror (click or drag a window), press {fixed:enter}, click the mirror line and press {fixed:enter} again. The copies get symmetric constraints, so they follow the originals.",
-   "keywords": ["symmetry", "reflect", "flip"],
+   "details": "Select the curves to mirror (click or drag a window), press {fixed:enter}, click the mirror line and press {fixed:enter} again. Result in the panel says what it makes: a copy kept symmetric (symmetric constraints, so it follows the originals), a plain copy with nothing tying it, or the original flipped in place.",
+   "keywords": ["symmetry", "reflect", "flip", "plain copy"],
    "requires": "Only while a sketch is open: start one with New sketch."
   },
   {
@@ -3229,7 +3259,7 @@
    "id": "workspace.simulate",
    "title": "Simulate workspace",
    "summary": "Switches to the Simulate workspace: joints, mechanisms, motion and dynamic studies, loads and structural studies.",
-   "details": "Its Mechanism tab joins parts with joints and runs motion and dynamic studies (Project Chrono); its Structure tab puts loads and supports on faces and runs static stress and vibration studies (Netgen and CalculiX). The browser's Simulation folder lists the joints, the load cases and the studies, and the Simulation panel moves the mechanism and plays the results.",
+   "details": "Its tabs are goals (Start, Air and fluids, Heat, Strength, Movement), each holding checks asked as plain questions that walk you through the setup step by step and answer with a verdict in plain words. Advanced holds the raw tools: joints, loads and supports, and motion, dynamic (Project Chrono), static stress, vibration and thermal studies (Netgen and CalculiX). The browser's Simulation folder lists the joints, the load cases and the studies, and the Simulation panel moves the mechanism and plays the results.",
    "keywords": ["physics", "mechanism", "FEA", "simulation"]
   },
   {
@@ -3243,8 +3273,8 @@
   {
    "id": "simulate.panel",
    "title": "Simulation panel",
-   "summary": "Opens the Simulation panel for the ribbon tab shown: on Mechanism the joints on a slider, new joints and the motion studies; on Structure the stress and vibration studies; on Thermal the thermal studies and the Thermal setup.",
-   "details": "Its sections follow the tab, a study chosen in the browser shows its own tab, and a row of the browser's Simulation folder picked lights what it stands for in its colour with a badge (a heat source red with a flame, a fan blue, a heatsink grey, a board green). Drag the slider to move the mechanism through the chosen joint; it is written to the document when you let go. Choose a study and press Run, then play its frames, step through them or click the chart. A result map colours the parts by stress, displacement, mode shape or temperature.",
+   "summary": "Opens the Simulation panel, Advanced's tools: on its Mechanism tab the joints on a slider, new joints and the motion studies; on Structure the stress and vibration studies; on Thermal the thermal studies and the Thermal setup.",
+   "details": "Its sections follow its own Mechanism / Structure / Thermal bar, a study chosen in the browser shows its own kind (a check's study opens its check instead), and a row of the browser's Simulation folder picked lights what it stands for in its colour with a badge (a heat source red with a flame, a fan blue, a heatsink grey, a board green). Drag the slider to move the mechanism through the chosen joint; it is written to the document when you let go. Choose a study and press Run, then play its frames, step through them or click the chart. A result map colours the parts by stress, displacement, mode shape or temperature.",
    "keywords": ["mechanism", "joints", "studies", "playback", "plot"],
    "requires": "Open or create a document first."
   },
@@ -3421,6 +3451,356 @@
    "summary": "Shows the structural study's result as colours over the deformed parts, with a legend, or hides it.",
    "details": "Choose the field in the Simulation panel: von Mises stress or displacement for a static study, a mode for a modal one. The deformation is scaled up so it can be seen, and the legend says by how much. The bodies under the map are hidden while it shows.",
    "keywords": ["contour", "stress map", "colour map", "deformed"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.fitting",
+   "title": "How much pressure does a fitting lose?",
+   "summary": "Opens the guided check of the pressure a duct, reducer, elbow or adapter costs the air going through it.",
+   "details": "OPAD proposes the part's two openings as the edges round them (the wider one as the way in) and draws an arrow the air's way through each: a click on an edge takes the loop round another opening, a click on an arrow (or Flip the air's way) turns the air round. It asks how much air goes through (CFM, m³/h or l/s) or which fan pushes it, and the result says the loss in pascals at that airflow in plain words, with the air's speed, pressure, streamlines and where it swirls. Before Run, OPAD checks the openings and says how it will solve it (a thin slice of a round part, steps and all, else the whole part) and about how long that takes on this computer; it runs with the airflow solver (OpenFOAM) and stops once the pressure drop has settled.",
+   "keywords": ["duct", "pressure drop", "reducer", "elbow", "adapter", "CFD", "airflow"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.fan",
+   "title": "How much air will my fan really push?",
+   "summary": "Opens the guided check of the airflow a fan really delivers through its duct or box.",
+   "details": "Type the two numbers on the fan's label (its free airflow and its maximum pressure) and say where the air goes in and out: a click on an edge round each opening, the arrows showing the air's way. OPAD finds where the fan's curve meets the part's resistance: the airflow you actually get, not the label's. Before Run, OPAD checks the openings and says how it will solve it; it runs with the airflow solver (OpenFOAM).",
+   "keywords": ["fan", "airflow", "CFM", "fan curve", "duct", "blower", "ventilation"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.overheat",
+   "title": "Will my electronics box overheat?",
+   "summary": "Opens the guided check of how hot the parts in an electronics box get.",
+   "details": "Pick the parts that make heat (OPAD proposes the ones named like chips, processors or regulators) with their watts, or an example such as a Raspberry Pi, and say how hot is too hot. The heat leaves through still air or a fan through a heatsink; with OpenFOAM installed, Thermal setup can solve the air in the box too. The result names the hottest part and says whether it stays under your limit.",
+   "keywords": ["electronics", "enclosure", "overheat", "temperature", "Raspberry Pi", "board", "cooling"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.heatsink",
+   "title": "Is my heatsink big enough?",
+   "summary": "Opens the guided check of how hot a chip runs under its heatsink.",
+   "details": "Pick the chip and its watts, the heatsink and the fan that blows through it (from the fan list, with the way the air goes), or still air. The result gives the chip's temperature against your limit, and the colour map shows where the heat sits. Compare designs keeps this result while you try a bigger heatsink.",
+   "keywords": ["heatsink", "chip", "CPU", "LED", "fins", "fan", "thermal resistance"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.warmup",
+   "title": "How fast does it warm up?",
+   "summary": "Opens the guided check of how a part heats up over time after it is switched on.",
+   "details": "Pick what makes heat and its watts, how it cools and how long to watch it. OPAD solves the temperatures over time and says when the hottest part reaches your limit, or that it stays under it. Play the warm-up shows the heat spreading.",
+   "keywords": ["warm up", "transient", "time", "switch on", "temperature", "heat up"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.bend",
+   "title": "Will it bend or break under a load?",
+   "summary": "Opens the guided check of whether a part holds a load, and how far it bends.",
+   "details": "OPAD proposes the faces the part rests on as its supports and the top faces for the load; type the load as a weight in kg, a push in newtons or a pressure, and how sure you want to be. The result leads with a verdict such as Safe: holds 3.2 times this load, then the strength margin, the highest stress and how far it bends. The colour maps show the weak spot.",
+   "keywords": ["bracket", "shelf", "load", "break", "bend", "strength", "safety factor", "FEA"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.print",
+   "title": "Will my 3D print hold?",
+   "summary": "Opens the guided check of whether a 3D-printed part holds its load, with its layers and infill counted.",
+   "details": "It is the bend-or-break check with a Printing step: the filament, layers, walls and infill, typed in or read from a slicer profile. The verdict says how many times the load it holds and the layer it would give way at first. Lay the part so its layers run along the load.",
+   "keywords": ["3D print", "FDM", "PLA", "PETG", "infill", "layers", "slicer", "strength"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.rattle",
+   "title": "Will it rattle or hum?",
+   "summary": "Opens the guided check of the speeds at which a part starts to shake.",
+   "details": "Say where the part is held and the speed of the motor or fan that shakes it, in rpm. OPAD finds the part's natural frequencies and says whether one sits near that speed. The shapes show how it would move.",
+   "keywords": ["vibration", "resonance", "hum", "rattle", "frequency", "rpm", "motor", "fan"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.clearance",
+   "title": "Does my mechanism move freely?",
+   "summary": "Opens the guided check of whether a mechanism's parts hit each other as it moves.",
+   "details": "Pick the joint to drive, how far it moves and in how long, and how close two parts may come. OPAD plays the motion and follows every pair of parts: the verdict says it moves freely with its closest gap, that two parts come too close, or which part hits which and when. It needs a joint: Add a joint starts one.",
+   "keywords": ["mechanism", "clearance", "collision", "interference", "hinge", "slider", "motion"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.check.forces",
+   "title": "How strong a motor do I need?",
+   "summary": "Opens the guided check of the forces in a moving mechanism and the torque its motor needs.",
+   "details": "Pick the joint a motor drives, how far and how fast, and whether gravity pulls the parts down. OPAD runs the dynamics (Project Chrono) and says the torque or force the motor needs at most. Play the motion shows it moving.",
+   "keywords": ["torque", "motor", "servo", "dynamics", "gravity", "force", "power"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.start",
+   "title": "New check",
+   "summary": "Shows Simulate's start page: the checks as plain questions to pick from.",
+   "details": "Each card has a picture of the situation, one line of what it is for, how long it takes and whether it can run here (Ready, Needs a solver, Coming). Describe what you want in the search box to keep the cards that match, or narrow them with the goal chips. The checks already made in this document are listed on the left with their result.",
+   "keywords": ["start", "what do you want to find out", "guided", "beginner", "simulation", "checks"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.checkRun",
+   "title": "Run check",
+   "summary": "Runs the check shown in its panel.",
+   "details": "The check is written first, then solved in the background while the status bar shows how far it is and can cancel it. It is greyed while the check misses an input or its solver, and its panel says which.",
+   "keywords": ["run", "solve", "check", "compute"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.checkResults",
+   "title": "Check results",
+   "summary": "Shows the result of the check shown: its verdict in plain words first.",
+   "details": "Under the verdict come the numbers, buttons for the colour maps or the motion, and the comparison with another design. A check run before keeps its result in the document, so its verdict shows again without running it.",
+   "keywords": ["result", "verdict", "safe", "too hot", "colour map"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.compare",
+   "title": "Compare designs",
+   "summary": "Compares the check shown with another run of it, side by side.",
+   "details": "Try a change keeps this result as a copy; change the design, run the check again, and the table puts the two runs' numbers side by side with the other's verdict. Any earlier copy of the same check can be picked.",
+   "keywords": ["compare", "before and after", "design change", "which is better"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "simulate.solvers",
+   "title": "Solvers",
+   "summary": "Says which solver a check misses, what it is and where it comes from.",
+   "details": "CalculiX works out strength and heat, OpenFOAM the air, Project Chrono the forces in a moving mechanism. For a missing one the window gives its official download page and its size, or finds one already installed when you point at its folder or program; OPAD never downloads or installs anything by itself. When every solver is there it says so.",
+   "keywords": ["solver", "OpenFOAM", "CalculiX", "Project Chrono", "install", "missing"]
+  },
+  {
+   "id": "design.cloud_normals",
+   "title": "Estimate normals",
+   "summary": "Gives every point of a point cloud a normal: the direction its surface faces there.",
+   "details": "Each point's normal comes from the plane through its nearest neighbours (Neighbours sets how many), turned so that neighbouring normals agree and the outside faces out. Clouds shade by their normals when they have no colours of their own, and the normals are kept in PLY and E57 exports.",
+   "keywords": ["point cloud", "scan", "normals", "orientation", "PCA", "surface direction"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "design.cloud_outliers",
+   "title": "Remove outliers",
+   "summary": "Drops the stray points of a scan: the ones that stand apart from the surface.",
+   "details": "A point whose mean distance to its nearest neighbours is more than Standard deviations above the cloud's mean is taken out. Lower the ratio to remove more, raise it to keep more. The points as they were stay in the timeline: roll back or undo to get them back.",
+   "keywords": ["point cloud", "scan", "noise", "stray points", "clean", "filter", "statistical outlier"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "design.cloud_downsample",
+   "title": "Downsample",
+   "summary": "Thins a point cloud to one measured point per voxel, so it is lighter but keeps its shape.",
+   "details": "The space is cut into cubes of Voxel size; in each one the point nearest the middle of its points is kept, with its colour and normal, so every point left is one that was measured. A voxel about the scan's point spacing keeps the detail; larger ones make a quick overview.",
+   "keywords": ["point cloud", "scan", "voxel", "thin", "decimate", "reduce points", "subsample"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "design.cloud_crop",
+   "title": "Crop points",
+   "summary": "Keeps or deletes a region of a cloud's points, picked with Select points.",
+   "details": "Draw the region with Select points (a lasso, a box or a brush), then Keep only these or Delete these makes this one step. The region is stored with it as a reference to the points by number, so an AI agent can crop the same way.",
+   "keywords": ["point cloud", "scan", "crop", "trim", "delete points", "keep points", "region"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "design.cloud_slice",
+   "title": "Slice points",
+   "summary": "Cuts a point cloud with a plane: the points within a band either side of it, laid onto the plane as a 2D profile.",
+   "details": "Pick the cloud and the plane, then set the Offset along its normal and the Band. Each slice becomes a flat cloud of its own on its plane, which you can sketch over or turn into lines with Slice to sketch; Slices and Spacing make a stack of them, to measure a part slice by slice.",
+   "keywords": ["point cloud", "scan", "section", "slice", "profile", "cross section", "reverse engineering", "measure"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "cloud.region",
+   "title": "Select points",
+   "summary": "Selects a region of a point cloud's points with a lasso, a box or a brush.",
+   "details": "Choose Lasso, Box or Brush in the panel and drag over the cloud with the left button (the other buttons still turn and pan the view). {fixed:shift} with the drag adds to the region, {fixed:ctrl} with the drag takes points away. Keep only these or Delete these crops the cloud in one step; Copy reference copies the region for an AI agent or a fitted reference.",
+   "keywords": ["point cloud", "scan", "lasso", "brush", "box", "region", "select points", "paint"],
+   "requires": "Open or import a point cloud first."
+  },
+  {
+   "id": "cloud.sliceSketch",
+   "title": "Slice to sketch",
+   "summary": "Turns a slice of a point cloud into lines of a new sketch on the slice's plane.",
+   "details": "Select a slice made by Slice points: its points are chained along the profile, thinned to the scan's spacing and drawn as lines, closed loops closed. Select any other cloud to pick a plane first; the points within a quarter millimetre of it are used. The sketch is then yours to fit with arcs, constraints and dimensions.",
+   "keywords": ["point cloud", "scan", "profile", "trace", "slice", "reverse engineering", "sketch from points"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "cloud.colorBy",
+   "title": "Colour points by",
+   "summary": "Chooses what point clouds are coloured by: the scan's colours, their normals, a scalar such as intensity or deviation, or the body's colour.",
+   "details": "Automatic uses the scan's own colours, else shading by the normals, else the body's colour. The command steps to the next choice; its menu lists them all. The choice is kept for the next time.",
+   "keywords": ["point cloud", "scan", "colours", "normals", "intensity", "deviation", "heat map"]
+  },
+  {
+   "id": "cloud.edit",
+   "title": "Edit point cloud",
+   "summary": "Opens a mode to sculpt a scan by hand: push or pull its points, smooth them, delete them or add a few.",
+   "details": "Select the cloud and choose Edit point cloud on Design › Scan or its menu, or double-click it. Its Edit points tab comes first in Design with the brushes, the selection tools and Finish; the panel holds each tool's settings. Every drag is one stroke that Undo takes back while the mode is open; Finish ({key:cloud.edit.finish}) writes them as one step, Cancel drops them. Double-click that step on the timeline to edit it again.",
+   "keywords": ["sculpt", "push pull", "brush", "clean scan", "reverse engineering", "point cloud", "scan", "edit points"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "design.cloud_edit",
+   "title": "Edit point cloud",
+   "summary": "The step an Edit point cloud session writes: the points it moved, deleted and added, against the cloud as it was.",
+   "details": "Only the changes are stored, not a copy of the scan, and replaying the step gives the same points. Choosing it opens the Edit point cloud mode; double-clicking the step on the timeline edits it again with the timeline rolled back to it, and what came after regenerates once it is finished.",
+   "keywords": ["sculpt", "edit points", "changes", "point cloud", "scan", "edit points"],
+   "requires": "Open or import a point cloud first; a cloud opened for viewing is saved as an OPAD document first."
+  },
+  {
+   "id": "cloud.edit.finish",
+   "title": "Finish point cloud edit",
+   "summary": "Ends Edit point cloud and writes its strokes to the document as one step.",
+   "details": "The step is named EditPoints and stores only what changed. The document's Undo takes the whole edit back at once; the cloud stays drawn as edited while its new points are prepared.",
+   "keywords": ["done", "commit", "leave", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.cancel",
+   "title": "Cancel point cloud edit",
+   "summary": "Ends Edit point cloud without changing the cloud.",
+   "details": "With strokes made it asks first, in a toast over the view: Discard or Keep editing. Nothing is written to the document, so there is nothing to undo afterwards. {fixed:esc} never leaves the mode: it lets go of a drag, then clears the selection.",
+   "keywords": ["discard", "leave", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.pull",
+   "title": "Push/Pull brush",
+   "summary": "Pulls the points under a round brush out of the surface, or pushes them in.",
+   "details": "Drag over the cloud: each point moves along its normal, turned to face you (toward you when the scan has no normals), by the Brush strength times the falloff, all of it at the middle and nothing at the rim. Pull out or Push in sets the way, and {fixed:ctrl} or {fixed:alt} held turns it round. Smooth, Sharp and Flat shape the falloff; Front surface only leaves the far wall of a thin part alone.",
+   "keywords": ["push", "pull", "sculpt", "inflate", "dent", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.smooth",
+   "title": "Smooth brush",
+   "summary": "Settles the points under a round brush onto their surface, taking out scanner noise.",
+   "details": "Each point moves part of the way onto the plane through its ten nearest neighbours, more at the brush's middle. Small spikes and noise settle, edges a brush away stay sharp; stroke again to settle more. Brush strength and the falloff work as for Push/Pull.",
+   "keywords": ["relax", "flatten", "noise", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.erase",
+   "title": "Delete brush",
+   "summary": "Deletes the points a round brush passes over.",
+   "details": "The points under the brush show red while the stroke runs and are gone when it ends, one stroke that Undo brings back. Quick for stray points and fixtures; to look before deleting, use Paint select and then Delete selected.",
+   "keywords": ["erase", "remove points", "clean", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.add",
+   "title": "Add points",
+   "summary": "Adds points on the scan's surface where it left a hole.",
+   "details": "A click puts one point where the pointer's ray meets the plane fitted to the nearest points, with that plane's normal and their colour. A drag lays a row of them twice the scan's spacing apart, to close a gap before a slice is traced.",
+   "keywords": ["fill hole", "new point", "patch", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.paint",
+   "title": "Paint select",
+   "summary": "Selects the points you paint over with a round brush.",
+   "details": "The painted points are highlighted and counted in the panel; nothing changes until Delete selected ({key:edit.delete}) or Keep only selected. {fixed:shift} with the drag adds to the selection, {fixed:ctrl} with the drag takes points away; {fixed:esc} clears it.",
+   "keywords": ["select points", "brush", "region", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.box",
+   "title": "Box select",
+   "summary": "Selects the points inside a box you drag over the view.",
+   "details": "The points are found where they are now, through the whole depth of the view, and highlighted. {fixed:shift} with the drag adds, {fixed:ctrl} with the drag takes away; then Delete selected or Keep only selected.",
+   "keywords": ["select points", "region", "rectangle", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.lasso",
+   "title": "Lasso select",
+   "summary": "Selects the points inside a shape you draw round them.",
+   "details": "Drag round the points with the left button; the shape closes itself when you let go, and the points inside it, through the whole depth of the view, are highlighted. {fixed:shift} with the drag adds, {fixed:ctrl} with the drag takes away.",
+   "keywords": ["select points", "lasso", "region", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.grow",
+   "title": "Grow region",
+   "summary": "Selects the surface around a clicked point: it spreads over its neighbours and stops at edges.",
+   "details": "A neighbour joins while its surface bends at most the angle set in the panel and it lies at most the distance set off the surface it was reached from, so a flat patch, a fillet or a bridge the scanner made over a bore is taken as one. Lower the limits when it spills over an edge. {fixed:shift} adds, {fixed:ctrl} takes away.",
+   "keywords": ["flood fill", "auto select", "surface", "select points", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.deleteSelected",
+   "title": "Delete selected points",
+   "summary": "Deletes the points selected in Edit point cloud.",
+   "details": "One stroke: Undo brings them back while the mode is open, and Cancel drops every stroke. {key:edit.delete} does the same while points are selected.",
+   "keywords": ["erase", "remove points", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.keepSelected",
+   "title": "Keep only selected points",
+   "summary": "Deletes every point of the cloud but the selected ones.",
+   "details": "Useful to cut a part out of a scan of its fixture or table. One stroke, which Undo takes back while the mode is open.",
+   "keywords": ["crop", "keep points", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.smaller",
+   "title": "Smaller brush",
+   "summary": "Makes the brush of Edit point cloud smaller.",
+   "details": "Each press takes a fifth off its size on screen; the panel says what it spans on the cloud. {key:cloud.edit.larger} makes it larger again.",
+   "keywords": ["brush size", "radius", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "cloud.edit.larger",
+   "title": "Larger brush",
+   "summary": "Makes the brush of Edit point cloud larger.",
+   "details": "Each press adds a quarter to its size on screen; the panel says what it spans on the cloud. {key:cloud.edit.smaller} makes it smaller again.",
+   "keywords": ["brush size", "radius", "point cloud", "scan", "edit points"],
+   "requires": "Only while Edit point cloud is open."
+  },
+  {
+   "id": "design.split_parts",
+   "title": "Split into parts",
+   "summary": "Makes each separate piece of a body its own body.",
+   "details": "Pick the bodies: a mesh is split into its disconnected shells (an STL of several objects becomes one body each), a body of several solids into one body per solid. The largest piece keeps the body's name, the others are numbered after it.",
+   "keywords": ["separate objects", "shells", "disconnected", "explode mesh", "split stl", "parts"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "design.drop_to_bed",
+   "title": "Drop to bed",
+   "summary": "Moves bodies straight down until they stand on the bed (Z = 0).",
+   "details": "Pick the bodies or components: each moves along Z only, by itself, until its lowest point is at Z = 0, as a slicer drops an object on its plate. Centre on the bed also puts the middle of its box on the origin. The bodies are placed as they are, nothing is rebuilt.",
+   "keywords": ["print bed", "build plate", "z zero", "place on bed", "floor", "3d print"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "design.mesh_repair",
+   "title": "Repair mesh",
+   "summary": "Makes mesh bodies printable: closed, outward and clean.",
+   "details": "Pick the meshes: vertices are welded (within Weld within, 0 for exact copies only), degenerate and duplicate triangles go, every triangle is turned outward and holes are closed (up to Largest hole edges). The panel says what it found before and what is left: open and non-manifold edges, flipped triangles and self-intersections.",
+   "keywords": ["fix stl", "fix mesh", "watertight", "manifold", "holes", "normals", "make printable", "netfabb"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "design.mesh_simplify",
+   "title": "Simplify mesh",
+   "summary": "Gives a mesh fewer triangles with the same shape.",
+   "details": "Pick the meshes and how far to go: a percent of the triangles, a number of triangles, or as far as a tolerance in millimetres allows. Edges are collapsed where that moves the surface least; Keep open edges leaves a scan's rim where it is. A closed mesh stays closed.",
+   "keywords": ["decimate", "reduce triangles", "polygon count", "lighter", "optimise mesh", "lod"],
+   "requires": "Open or create a document first."
+  },
+  {
+   "id": "design.layFlat",
+   "title": "Lay flat",
+   "summary": "Turns bodies so a face you click lies flat on the bed, facing down.",
+   "details": "Select the bodies (or start and pick them), then click the face that should touch the bed: on a mesh the flat around the clicked triangle is fitted. It is an Align step, the face put onto the XY plane; press {fixed:enter} to keep it. Drop to bed then only moves the body down.",
+   "keywords": ["place on face", "orient for printing", "face down", "bed", "build plate", "rotate to flat"],
    "requires": "Open or create a document first."
   }
  ]

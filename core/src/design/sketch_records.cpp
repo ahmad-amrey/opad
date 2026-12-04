@@ -160,6 +160,8 @@ double dimension_value(const Sketch& sk, const SkConstraint& c) {
   }
   if (c.type == T::Offset) return c.value;  // what its curves were made at (refresh_offsets keeps them so)
   const auto* e = sk.entity(c.refs.at(0));
+  if (c.type == T::MajorRadius) return dist(point(e->p[0]), point(e->p[1]));
+  if (c.type == T::MinorRadius) return e->r;
   if (c.type == T::Radius || c.type == T::Diameter || c.type == T::ArcLength) {
     const double r = e->type == SkEntity::Type::Arc ? dist(point(e->p[0]),point(e->p[1])) : e->r;
     if (c.type == T::Radius) return r;
@@ -184,17 +186,20 @@ double dimension_value(const Sketch& sk, const SkConstraint& c) {
   return dist(a,b);
 }
 
+std::string dimension_name(const SkConstraint& c) { return "d" + std::to_string(c.num > 0 ? c.num : c.id); }
+
 ParamTable sketch_parameters(const Sketch& sk, const ParamTable& params) {
-  auto defs = params.defs();
+  ParamTable table = params;
   for (const auto& c : sk.constraints) if (c.is_dimension()) {
-    const std::string name = "d" + std::to_string(c.id);
-    if (params.find(name)) throw Error("sketch dimension name conflicts with parameter " + name);
+    const std::string name = dimension_name(c);
+    if (const ParamDef* outer = params.find(name); outer && outer->id.rfind("dim:", 0) != 0)
+      throw Error("sketch dimension name conflicts with parameter " + name);
     const std::string expr = c.reference || c.expr.empty()
         ? json(c.reference ? dimension_value(sk,c) : c.value).dump() + (c.type == SkConstraint::Type::Angle ? " rad" : " mm")
         : c.expr;
-    defs.push_back({name, name, expr, {}});
+    table.define({"dim:", name, expr, {}, {}});
   }
-  return ParamTable(std::move(defs),params.unit());
+  return table;
 }
 
 void evaluate_dimensions(Sketch& sk, const ParamTable& params) {
@@ -209,7 +214,7 @@ void evaluate_dimensions(Sketch& sk, const ParamTable& params) {
     std::set<std::string> visited;
     std::function<void(const std::string&)> check=[&](const std::string& expr) {
       for(const auto& name:expr_identifiers(expr))if(visited.insert(name).second) {
-        for(const auto& ref:sk.constraints)if(ref.reference && name=="d"+std::to_string(ref.id))throw Error("reference dimensions cannot drive geometry");
+        for(const auto& ref:sk.constraints)if(ref.reference && ref.is_dimension() && name==dimension_name(ref))throw Error("reference dimensions cannot drive geometry");
         if(const auto* def=table.find(name))check(def->expr);
       }
     };

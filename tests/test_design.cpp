@@ -21,6 +21,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 
@@ -32,6 +33,10 @@
 #include "opad/design/feature.hpp"
 #include "opad/design/sketch.hpp"
 #include "opad/design/sketch_geom.hpp"
+#include "opad/diff.hpp"
+#include "opad/drawing_io.hpp"
+#include "opad/face_changes.hpp"
+#include "opad/merge.hpp"
 #include "opad/geometry.hpp"
 #include "opad/mass.hpp"
 
@@ -527,6 +532,86 @@ TEST(revolve_hole_pattern_combine_split) {
   CHECK(resolve(plate).unresolved.empty());
 }
 
+// Fillet and chamfer take faces in their edge input: a face stands for its sharp edges, deduplicated with edges picked
+// beside it, so the top face alone, its four edges, and the face with one of them blend the same; the preview's marks
+// (new_surface_faces) are the rounds, not the trimmed flat faces; a face without a sharp edge (a sphere) is refused.
+TEST(fillet_and_chamfer_take_a_face_for_its_edges) {
+  struct Box {
+    Document doc = Document::create();
+    std::string body;
+    json top, edges = json::array();
+  };
+  auto make = [] {
+    Box b;
+    feature_cmd(b.doc, "box", {{"length", "40 mm"}, {"width", "30 mm"}, {"height", "20 mm"}, {"centered", false}});
+    const Scene s = resolve(b.doc);
+    b.body = s.all_bodies().front();
+    const TopoDS_Shape shape = node_world_shape(b.doc, s, b.body);
+    for (int i = 0; i < subshape_count(shape, Ref::Kind::Face); ++i) {
+      Ref r;
+      r.body = b.body;
+      r.kind = Ref::Kind::Face;
+      r.index = i;
+      const json info = inspect_ref(b.doc, s, r);
+      if (info.contains("center") && std::fabs(info["center"][2].get<double>() - 20) < 1e-9) b.top = make_ref(b.doc, s, r);
+    }
+    for (int i = 0; i < subshape_count(shape, Ref::Kind::Edge); ++i) {
+      Ref r;
+      r.body = b.body;
+      r.kind = Ref::Kind::Edge;
+      r.index = i;
+      const json info = inspect_ref(b.doc, s, r);
+      const json c = info.contains("center") ? info["center"] : info["bbox"]["center"];
+      if (std::fabs(c[2].get<double>() - 20) < 1e-9) b.edges.push_back(make_ref(b.doc, s, r));
+    }
+    return b;
+  };
+  for (const std::string kind : {"fillet", "chamfer"}) {
+    const json size = kind == "fillet" ? json{{"radius", "3 mm"}} : json{{"distance", "3 mm"}};
+    auto blend = [&](Box& b, const json& picks) {
+      json in = size;
+      in["edges"] = picks;
+      feature_cmd(b.doc, kind, in);
+      return total_volume(b.doc);
+    };
+    Box by_face = make(), by_edges = make(), both = make();
+    CHECK(by_face.top.is_object());
+    CHECK_EQ(by_edges.edges.size(), size_t(4));
+    const double face = blend(by_face, json::array({by_face.top}));
+    const double edges = blend(by_edges, by_edges.edges);
+    const double mixed = blend(both, json::array({both.edges[0], both.top, both.edges[0]}));
+    CHECK(face < 40 * 30 * 20 - 1);
+    CHECK_NEAR(face, edges, 1e-6);
+    CHECK_NEAR(mixed, edges, 1e-6);
+    // The marks a preview draws: the blends' faces, none of the flat faces they trimmed.
+    const Box plain = make();
+    const Scene before = resolve(plain.doc), after = resolve(by_face.doc);
+    const auto added = new_surface_faces(node_world_shape(plain.doc, before, plain.body), node_world_shape(by_face.doc, after, by_face.body));
+    CHECK_EQ(added.size(), size_t(4));
+    for (const auto& f : added)
+      CHECK(BRepAdaptor_Surface(f).GetType() == (kind == "fillet" ? GeomAbs_Cylinder : GeomAbs_Plane));
+    CHECK(new_surface_faces(node_world_shape(by_face.doc, after, by_face.body), node_world_shape(by_face.doc, after, by_face.body)).empty());
+  }
+  // The edge input says it takes faces (the agent schema and the panel's picking follow from it).
+  for (const auto& spec : feature_specs())
+    if (spec.kind == "fillet" || spec.kind == "chamfer") CHECK(spec.inputs.front().name == "edges" && spec.inputs.front().faces);
+  // A sphere's one face has no sharp edge (a seam and two poles): refused, naming the face.
+  Document sphere = Document::create();
+  feature_cmd(sphere, "sphere", {{"diameter", "20 mm"}});
+  const Scene s = resolve(sphere);
+  Ref r;
+  r.body = s.all_bodies().front();
+  r.kind = Ref::Kind::Face;
+  r.index = 0;
+  bool refused = false;
+  try {
+    feature_cmd(sphere, "fillet", {{"edges", json::array({make_ref(sphere, s, r)})}, {"radius", "1 mm"}});
+  } catch (const std::exception& e) {
+    refused = std::string(e.what()).find("no sharp edge") != std::string::npos;
+  }
+  CHECK(refused);
+}
+
 TEST(construction_sweep_loft_pipe) {
   Document doc = Document::create();
   const std::string plane = run_id(feature_cmd(doc, "plane", {{"mode", "offset"}, {"plane", {{"base", "xy"}}}, {"distance", "30 mm"}}));
@@ -560,6 +645,40 @@ TEST(construction_sweep_loft_pipe) {
   CHECK(resolve(doc).unresolved.empty());
 }
 
+// A path's curves whose ends were given to a few decimals (tangent points rounded to 1e-6) meet within a hair, not
+// exactly: ends within path_snap_tolerance (1e-5 of the path's size) are snapped; a real gap is refused naming the ends.
+TEST(sweep_path_snaps_near_ends_and_names_gaps) {
+  CHECK_NEAR(design::path_snap_tolerance(30), 3e-4, 1e-12);
+  CHECK_NEAR(design::path_snap_tolerance(1e-3), 1e-6, 1e-15);
+  CHECK_NEAR(design::path_snap_tolerance(1e6), 1e-2, 1e-12);
+  Sketch disc;
+  disc.add_circle(disc.add_point(0, 0), 2);
+  // A line along x, then a quarter arc turning up from its end; the arc starts `gap` mm above the line's end.
+  auto path = [](double gap, int& line, int& arc) {
+    Sketch sk;
+    const int a = sk.add_point(0, 0), b = sk.add_point(20, 0), c = sk.add_point(20, 10), s = sk.add_point(20, gap), e = sk.add_point(30 - gap, 10);
+    line = sk.add_line(a, b);
+    arc = sk.add_arc(c, s, e);
+    return sk;
+  };
+  Document doc = Document::create();
+  const std::string profile = run_id(sketch_cmd(doc, disc, {{"base", "yz"}}));
+  int line = 0, arc = 0;
+  const std::string joined = run_id(sketch_cmd(doc, path(4e-6, line, arc)));
+  feature_cmd(doc, "sweep", {{"profiles", json::array({json{{"sketch", profile}, {"all", true}}})}, {"path", {{"sketch", joined}}}});
+  const double length = 20 + M_PI / 2 * 10;
+  CHECK_NEAR(total_volume(doc), M_PI * 4 * length, M_PI * 4 * length * 0.01);
+  const std::string open = run_id(sketch_cmd(doc, path(0.5, line, arc)));
+  std::string error;
+  try {
+    feature_cmd(doc, "sweep", {{"profiles", json::array({json{{"sketch", profile}, {"all", true}}})}, {"path", {{"sketch", open}}}});
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  CHECK(error.find("one connected chain") != std::string::npos);
+  CHECK(error.find("entity " + std::to_string(line) + "'s end is 0.5 mm from entity " + std::to_string(arc) + "'s start") != std::string::npos);
+}
+
 TEST(coil_and_thicken) {
   Document doc = Document::create();
   feature_cmd(doc, "coil", {{"diameter", "20 mm"}, {"pitch", "5 mm"}, {"turns", "4"}, {"size", "2 mm"}});
@@ -583,6 +702,166 @@ TEST(coil_and_thicken) {
   feature_cmd(doc, "thicken", {{"faces", json::array({make_ref(doc, s, top)})}, {"thickness", "3 mm"}});
   CHECK_NEAR(total_volume(doc) - before, 20 * 20 * 3, 1e-4);
   CHECK(resolve(doc).unresolved.empty());
+}
+
+// A step that fails keeps who its bodies were: a sketch change that loses the picked profile breaks the extrude, the profile
+// picked again brings back the same body, with its name, colour and hiding (a new body each time lost them all, and every
+// later reference to it).
+TEST(a_body_keeps_who_it_is_through_a_failed_step) {
+  Document doc = Document::create();
+  // `lines` short lines drawn first push the circle onto other curve ids, as redrawing it does.
+  auto circle = [](double r, int lines = 0) {
+    json shapes = json::array();
+    for (int i = 0; i < lines; ++i) shapes.push_back({{"kind", "line"}, {"picks", {{60.0 + 10 * i, 0}, {65.0 + 10 * i, 0}}}});
+    shapes.push_back({{"kind", "circle"}, {"picks", {{0, 0}}}, {"options", {{"radius", r}}}});
+    return json{{"shapes", shapes}};
+  };
+  const std::string sk = commands::run("sketch", {{"geometry", circle(20)}}, &doc)["sketch_id"];
+  auto boundary = [&] {
+    const Scene s = resolve(doc);
+    return agent::sketch_details(doc, s, {{"sketch", sk}, {"section", "profiles"}})["items"][0]["boundary"];
+  };
+  auto result_of = [&](const std::string& id) {
+    for (const auto& e : effective_ops(doc))
+      if (e.op->id == id) return e.data().value("result", json::object());
+    return json::object();
+  };
+  const json made = feature_cmd(doc, "extrude", {{"profiles", json::array({{{"sketch", sk}, {"boundary", boundary()}}})}, {"distance", "5 mm"}, {"operation", "new"}});
+  const std::string extrude = made["feature_id"], body = made["body_ids"][0];
+  commands::run("rename", {{"target", body}, {"name", "Lid adapter"}}, &doc);
+  commands::run("appearance", {{"target", body}, {"color", {0.2, 0.4, 0.8}}}, &doc);
+  // The circle drawn again (new curve ids): the profile the extrude picked is gone, so it fails and makes no body.
+  commands::run("sketch_edit", {{"target", sk}, {"geometry", circle(25, 1)}}, &doc);
+  Scene s = resolve(doc);
+  CHECK(!s.node(body));
+  const json failed = result_of(extrude);
+  CHECK(failed.contains("error"));
+  CHECK(failed.contains("held") && failed["held"].size() == 1 && failed["held"][0]["id"] == body);
+  // A second change while it still fails keeps them too.
+  commands::run("sketch_edit", {{"target", sk}, {"geometry", circle(26, 2)}}, &doc);
+  CHECK_EQ(result_of(extrude).value("held", json::array()).size(), size_t(1));
+  // The profile picked again: the same body, still called what it was renamed to, still coloured.
+  const json back = commands::run("feature_edit", {{"target", extrude}, {"inputs", {{"profiles", json::array({{{"sketch", sk}, {"boundary", boundary()}}})}}}}, &doc);
+  (void)back;
+  s = resolve(doc);
+  const Node* n = s.node(body);
+  CHECK(n != nullptr);
+  if (n) {
+    CHECK_EQ(n->name, std::string("Lid adapter"));
+    CHECK(n->has_color && std::fabs(n->color[2] - 0.8) < 1e-9);
+  }
+  CHECK_NEAR(volume_of_node(doc, s, body), M_PI * 26 * 26 * 5, 1e-6);
+  CHECK(!result_of(extrude).contains("held"));
+}
+
+// While a feature fails its bodies' names stay taken (a copy made meanwhile is numbered past them), and a later feature built
+// on the failing one's body works again once it is fixed: the body it refers to is the same body.
+TEST(a_failing_features_bodies_keep_their_names_and_references) {
+  Document doc = Document::create();
+  auto circle = [](double r, int lines = 0) {
+    json shapes = json::array();
+    for (int i = 0; i < lines; ++i) shapes.push_back({{"kind", "line"}, {"picks", {{60.0 + 10 * i, 0}, {65.0 + 10 * i, 0}}}});
+    shapes.push_back({{"kind", "circle"}, {"picks", {{0, 0}}}, {"options", {{"radius", r}}}});
+    return json{{"shapes", shapes}};
+  };
+  const std::string sk = commands::run("sketch", {{"geometry", circle(20)}}, &doc)["sketch_id"];
+  auto boundary = [&] {
+    const Scene s = resolve(doc);
+    return agent::sketch_details(doc, s, {{"sketch", sk}, {"section", "profiles"}})["items"][0]["boundary"];
+  };
+  const json made = feature_cmd(doc, "extrude", {{"profiles", json::array({{{"sketch", sk}, {"boundary", boundary()}}})}, {"distance", "5 mm"}, {"operation", "new"}});
+  const std::string extrude = made["feature_id"], disc = made["body_ids"][0];
+  const std::string pin = feature_cmd(doc, "box", {{"x", "60 mm"}, {"length", "10 mm"}, {"width", "10 mm"}, {"height", "5 mm"}})["body_ids"][0];
+  // A mirror of the pin about one of the disc's flat faces.
+  std::string copy, name;
+  for (int face = 0; face < 3 && copy.empty(); ++face) {
+    try {
+      copy = feature_cmd(doc, "mirror", {{"bodies", json::array({{{"body", pin}, {"kind", "body"}}})}, {"plane", {{"face", disc + "/face/" + std::to_string(face)}}}, {"operation", "new"}})["body_ids"][0];
+    } catch (const Error&) {
+    }
+  }
+  CHECK(!copy.empty());
+  if (copy.empty()) return;
+  name = resolve(doc).node(copy)->name;
+  // The disc's profile lost: the extrude fails, and the mirror with it (its plane is gone).
+  commands::run("sketch_edit", {{"target", sk}, {"geometry", circle(25, 1)}}, &doc);
+  CHECK(!resolve(doc).node(copy));
+  // Mirrored again meanwhile: the copy does not take the failing mirror's name.
+  const std::string other = feature_cmd(doc, "mirror", {{"bodies", json::array({{{"body", pin}, {"kind", "body"}}})}, {"plane", {{"base", "xz"}}}, {"operation", "new"}})["body_ids"][0];
+  CHECK(resolve(doc).node(other)->name != name);
+  // The profile picked again: the disc is the same body, so the mirror built on its face works again, its copy as before.
+  commands::run("feature_edit", {{"target", extrude}, {"inputs", {{"profiles", json::array({{{"sketch", sk}, {"boundary", boundary()}}})}}}}, &doc);
+  const Scene s = resolve(doc);
+  CHECK(s.node(disc) && s.node(copy));
+  if (s.node(copy)) CHECK_EQ(s.node(copy)->name, name);
+  CHECK(s.node(other) && s.node(other)->name != name);
+}
+
+// Shell after a pocket near a rim fillet: the pocket's wall comes within the thickness of the fillet,
+// a face it does not touch, which the kernel's neighbour-only join could not close; the join over every face does. Where
+// that fails too, the error names the faces that come too close.
+TEST(shell_after_a_pocket_near_a_rim_fillet) {
+  auto cup = [](double a, double b, std::string* error) {
+    Document doc = Document::create();
+    auto ellipse = [](double x, double y) {
+      return json{{"entities", json::array({{{"id", 10}, {"type", "spline"},
+                                             {"equation", {{"x", std::to_string(x) + " mm * cos(t)"}, {"y", std::to_string(y) + " mm * sin(t)"}, {"t0", "0 deg"}, {"t1", "360 deg"}, {"tolerance", 0.005}}}}})}};
+    };
+    const std::string outline = commands::run("sketch", {{"geometry", ellipse(40, 25)}}, &doc)["sketch_id"];
+    const std::string body = feature_cmd(doc, "extrude", {{"profiles", json::array({{{"sketch", outline}}})}, {"distance", "20 mm"}})["body_ids"][0];
+    feature_cmd(doc, "fillet", {{"edges", json::array({{{"body", body}, {"kind", "edge"}, {"select", {{"at_plane", {{"axis", "z"}, {"value", 20}}}}}}})}, {"radius", "6 mm"}});
+    const std::string pocket = commands::run("sketch", {{"plane", {{"origin", {0, 0, 20}}, {"normal", {0, 0, 1}}}}, {"geometry", ellipse(a, b)}}, &doc)["sketch_id"];
+    feature_cmd(doc, "extrude", {{"profiles", json::array({{{"sketch", pocket}}})}, {"distance", "3 mm"}, {"flip", true}, {"operation", "cut"}, {"targets", json::array({body_ref(body)})}});
+    const double solid = total_volume(doc);
+    try {
+      feature_cmd(doc, "shell", {{"faces", json::array({{{"body", body}, {"kind", "face"}, {"select", {{"normal", "-z"}, {"at_plane", {{"axis", "z"}, {"value", 0}}}}}}})}, {"thickness", "2 mm"}});
+    } catch (const Error& e) {
+      *error = e.what();
+      return 0.0;
+    }
+    return solid - total_volume(doc);  // what the shell took out
+  };
+  std::string error;
+  const double close = cup(33, 18, &error), roomy = cup(30, 15, &error);
+  CHECK(error.empty());
+  // Both hollowed: the cavity a little smaller with the bigger pocket (its walls' 2 mm skin takes room from it).
+  CHECK(roomy > 35000 && close > 35000 && close < roomy);
+  error.clear();
+  // The join over every face leaves no valid solid here (OCCT 7.9): the faces are named instead, the fillet and the wall.
+  if (cup(32, 17, &error) == 0.0) CHECK(error.find("mm apart, closer than the thickness") != std::string::npos);
+}
+
+// A mirror's name_map names the copies after their sources with words swapped, and puts each in the sibling component whose
+// name swaps so: a right-hand assembly mirrored into the left one with no renames or reparenting.
+TEST(mirror_name_map_names_and_places_the_copies) {
+  Document doc = Document::create();
+  const std::string right = commands::run("component", {{"name", "Right side"}}, &doc)["component_id"];
+  const std::string left = commands::run("component", {{"name", "Left side"}}, &doc)["component_id"];
+  auto box = [&](const char* name, double x, const std::string& parent) {
+    return commands::run("feature", {{"kind", "box"}, {"inputs", {{"x", std::to_string(x) + " mm"}, {"length", "10 mm"}, {"width", "10 mm"}, {"height", "5 mm"}}},
+                                     {"body_name", name}, {"parent", parent}}, &doc)["body_ids"][0].get<std::string>();
+  };
+  const std::string cup = box("Bracket R", 40, right), arm = box("Arm_R", 60, right), rim = box("Rim", 80, right);
+  const json made = feature_cmd(doc, "mirror", {{"bodies", json::array({body_ref(cup), body_ref(arm), body_ref(rim)})}, {"plane", {{"base", "yz"}}},
+                                                {"name_map", "R=L, Right=Left"}, {"operation", "new"}});
+  Scene s = resolve(doc);
+  std::map<std::string, std::string> parents;
+  for (const auto& id : made["body_ids"]) {
+    const Node* n = s.node(id.get<std::string>());
+    CHECK(n);
+    if (n) parents[n->name] = n->parent;
+  }
+  CHECK(parents.count("Bracket L") && parents["Bracket L"] == left);
+  CHECK(parents.count("Arm_L") && parents["Arm_L"] == left);
+  CHECK(parents.count("Rim 2") && parents["Rim 2"] == left);  // nothing to swap in "Rim": numbered, in the swapped component
+  // Mirrored again: "Bracket L" is taken, so the next copy is numbered after it; an object map works as the text does.
+  const json again = feature_cmd(doc, "mirror", {{"bodies", json::array({body_ref(cup)})}, {"plane", {{"base", "yz"}}}, {"name_map", {{"R", "L"}}}, {"operation", "new"}});
+  CHECK_EQ(resolve(doc).node(again["body_ids"][0].get<std::string>())->name, std::string("Bracket L 2"));
+  // The names stay through a regeneration (they are the result's), and a malformed map says what it takes.
+  commands::run("feature_edit", {{"target", made["feature_id"]}, {"inputs", {{"plane", {{"base", "xz"}}}}}}, &doc);
+  s = resolve(doc);
+  CHECK(s.node(made["body_ids"][0].get<std::string>()) && s.node(made["body_ids"][0].get<std::string>())->name == "Bracket L");
+  CHECK_THROWS(feature_cmd(doc, "mirror", {{"bodies", json::array({body_ref(cup)})}, {"plane", {{"base", "yz"}}}, {"name_map", "R to L"}, {"operation", "new"}}));
 }
 
 CHECK_MAIN()
@@ -1399,6 +1678,112 @@ TEST(rule_selectors_pick_the_same_edges_after_an_earlier_edit) {
   CHECK(s.unresolved.empty());
 }
 
+// A live agent's findings on query_entities: a face's outer rim had no selector (of_face + loop), "outside" left out an
+// arc reaching into the box (not_inside takes what is not wholly in it), and replies took about 1 KB per edge (compact).
+TEST(query_entities_picks_a_faces_outer_rim_compactly) {
+  Document doc = Document::create();
+  commands::run("param", {{"name", "t"}, {"expr", "5 mm"}}, &doc);
+  const std::string body = feature_cmd(doc, "box", {{"length", "40 mm"}, {"width", "30 mm"}, {"height", "t"}})["body_ids"][0];
+  feature_cmd(doc, "fillet", {{"edges", json::array({{{"body", body}, {"kind", "edge"}, {"select", {{"parallel_to", "z"}}}, {"expect", 4}}})}, {"radius", "3 mm"}});
+  feature_cmd(doc, "cylinder", {{"plane", {{"origin", {0, 0, -1}}, {"normal", {0, 0, 1}}}}, {"diameter", "6 mm"}, {"height", "t + 2 mm"},
+                                {"operation", "cut"}, {"targets", json::array({body})}});
+  auto query = [&](const json& filters, const json& more = json::object()) {
+    json args = {{"body", body}, {"kind", "edge"}, {"filters", filters}, {"limit", 100}};
+    for (const auto& [k, v] : more.items()) args[k] = v;
+    return agent::query_entities(doc, resolve(doc), args);
+  };
+  const json top = {{"normal", "+z"}, {"at_plane", {{"axis", "z"}, {"value", "t"}}}};
+  json rim = {{"of_face", top}, {"loop", "outer"}}, hole = {{"of_face", top}, {"loop", "inner"}};
+  CHECK_EQ(query(rim)["total"].get<int>(), 8);  // four lines and four arcs
+  CHECK_EQ(query(hole)["total"].get<int>(), 1);
+  CHECK_EQ(query({{"of_face", top}})["total"].get<int>(), 9);
+  // Bounds modes over the rim, the half x >= 0: the right line and arcs are in it, the long sides reach into it.
+  auto in_half = [&](const char* mode) {
+    json f = rim;
+    f["bounds"] = {{"min", {0, nullptr, nullptr}}, {"max", {nullptr, nullptr, nullptr}}};
+    f["bounds_mode"] = mode;
+    return query(f)["total"].get<int>();
+  };
+  CHECK_EQ(in_half("inside"), 3);
+  CHECK_EQ(in_half("intersects"), 5);
+  CHECK_EQ(in_half("outside"), 3);
+  CHECK_EQ(in_half("not_inside"), 5);
+  // Compact: a ref and a few numbers per item, the body's token once.
+  const json full = query(rim), brief = query(rim, {{"detail", "compact"}});
+  CHECK_EQ(brief["items"].size(), size_t(8));
+  CHECK(brief["items"][0]["ref"].is_string() && !brief["items"][0].contains("reference") && !brief["items"][0].contains("bbox"));
+  CHECK(brief["items"][0].contains("length") && brief["items"][0].contains("start"));
+  CHECK(brief["reference"].contains("geometry") && brief["reference"].contains("placement"));
+  CHECK(brief["items"].dump().size() * 4 < full["items"].dump().size());
+  CHECK_EQ(brief["rule"], full["rule"]);
+  CHECK_THROWS(query(rim, {{"detail", "tiny"}}));
+  CHECK_THROWS(query({{"of_face", {{"loop", "outer"}}}}));
+  CHECK_THROWS(query({{"of_face", {{"normal", "-x"}, {"at_plane", {{"axis", "x"}, {"value", 99}}}}}}));  // no such face
+  // The rule it hands back works as an input, its expression following t.
+  const std::string fillet = feature_cmd(doc, "fillet", {{"edges", json::array({brief["rule"]})}, {"radius", "1 mm"}})["feature_id"];
+  CHECK(resolve(doc).feature(fillet)->error.empty());
+  commands::run("param", {{"name", "t"}, {"expr", "6 mm"}}, &doc);
+  const Scene s = resolve(doc);
+  CHECK(s.feature(fillet)->error.empty());
+  CHECK_EQ(s.feature(fillet)->result["selected"][0]["ordinals"].size(), 8u);
+}
+
+// A rule's values follow the parameters (at_plane "h"), and rules tell a ring's two rims apart: by loop, by length, by
+// a box an edge reaches into (bounds_mode).
+TEST(rule_selectors_take_expressions_loops_lengths_and_bounds_modes) {
+  Document doc = Document::create();
+  commands::run("param", {{"name", "h"}, {"expr", "10 mm"}}, &doc);
+  const std::string body = feature_cmd(doc, "cylinder", {{"diameter", "20 mm"}, {"height", "h"}})["body_ids"][0];
+  feature_cmd(doc, "cylinder", {{"plane", {{"origin", {0, 0, -1}}, {"normal", {0, 0, 1}}}}, {"diameter", "10 mm"}, {"height", "h + 2 mm"},
+                                {"operation", "cut"}, {"targets", json::array({body})}});
+  auto edges = [&](const json& select) {
+    const json found = agent::query_entities(doc, resolve(doc), {{"body", body}, {"kind", "edge"}, {"filters", select}});
+    return found["total"].get<int>();
+  };
+  const json top = {{"curve", "circle"}, {"at_plane", {{"axis", "z"}, {"value", "h"}}}};
+  CHECK_EQ(edges(top), 2);
+  json inner = top, outer = top, longer = top, reaching = top, away = top;
+  inner["loop"] = "inner";
+  outer["loop"] = "outer";
+  CHECK_EQ(edges(inner), 1);
+  CHECK_EQ(edges(outer), 1);
+  longer["length_min"] = "2 * pi * 7 mm";  // between the rims' 31.4 and 62.8 mm
+  CHECK_EQ(edges(longer), 1);
+  // The box x >= 8: only the outer rim (radius 10) reaches into it; the inner one (radius 5) stays out.
+  reaching["bounds"] = {{"min", {8, nullptr, nullptr}}, {"max", {nullptr, nullptr, nullptr}}};
+  reaching["bounds_mode"] = "intersects";
+  CHECK_EQ(edges(reaching), 1);
+  away["bounds"] = reaching["bounds"];
+  away["bounds_mode"] = "outside";
+  CHECK_EQ(edges(away), 1);
+  CHECK_THROWS(edges({{"loop", "middle"}}));
+  // A rule whose at_plane is an expression follows the parameter alone, the body unchanged: the fingerprint sees its value.
+  {
+    Document d = Document::create();
+    commands::run("param", {{"name", "lid"}, {"expr", "20 mm"}}, &d);
+    const std::string b = feature_cmd(d, "box", {{"length", "40 mm"}, {"width", "30 mm"}, {"height", "20 mm"}})["body_ids"][0];
+    const json rule = {{"body", b}, {"kind", "edge"}, {"select", {{"curve", "line"}, {"at_plane", {{"axis", "z"}, {"value", "lid"}}}}}, {"expect", 4}};
+    const std::string f = feature_cmd(d, "fillet", {{"edges", json::array({rule})}, {"radius", "2 mm"}})["feature_id"];
+    commands::run("param", {{"name", "lid"}, {"expr", "0 mm"}}, &d);  // now the bottom edges
+    Scene ds = resolve(d);
+    CHECK(ds.feature(f)->error.empty());
+    double low = 1e9;
+    for (const auto& h : ds.feature(f)->result["selected"][0]["hints"]) low = std::min(low, h["c"][2].get<double>());
+    CHECK_NEAR(low, 0, 1e-6);
+  }
+  // A chamfer on the inner top rim by rule; the height changes and the rule still finds it at the new top.
+  const json rim = {{"body", body}, {"kind", "edge"}, {"select", inner}, {"expect", 1}};
+  const std::string chamfer = feature_cmd(doc, "chamfer", {{"edges", json::array({rim})}, {"distance", "1 mm"}})["feature_id"];
+  CHECK(resolve(doc).feature(chamfer)->error.empty());
+  const double before = total_volume(doc);
+  commands::run("param", {{"name", "h"}, {"expr", "14 mm"}}, &doc);
+  Scene s = resolve(doc);
+  CHECK(s.feature(chamfer)->error.empty());
+  CHECK_EQ(s.feature(chamfer)->result["selected"][0]["ordinals"].size(), 1u);
+  CHECK_NEAR(total_volume(doc) - before, M_PI * (100 - 25) * 4, 1e-6);  // 4 mm more ring, the same chamfer
+  CHECK(plan_regenerate(doc).ops.empty());  // nothing left out of date
+}
+
 // TODO 10 B8: extrude up to a face (a plane: its whole plane, also tilted) or up to a body.
 TEST(extrude_up_to_a_face_or_a_body) {
   Document doc = Document::create();
@@ -1609,6 +1994,63 @@ TEST(extrude_to_all_ends_at_the_last_body_in_the_way) {
   const double w = total_volume(doc);
   feature_cmd(doc, "extrude", {{"profiles", above}, {"extent", "all"}, {"operation", "cut"}, {"flip", true}});
   CHECK_NEAR(total_volume(doc), w - 9 * 10 - 9 * 5, 1e-4);
+}
+
+// A scan (a mesh body) and a point cloud in the document: an extent that measures the scene (to all, to face) used to ask
+// node_shape for every body, which refuses meshes and clouds, so the extrusion failed. They count for the reach (a tilted
+// plane beyond the solids but within the scan is reached) and stay out of the bodies to all goes through.
+TEST(extrude_extents_reach_through_meshes_and_point_clouds) {
+  const auto dir = std::filesystem::temp_directory_path() / ("opad-design-reach-" + new_uuid());
+  std::filesystem::create_directories(dir);
+  Document doc = Document::create();
+  const std::string box = feature_cmd(doc, "box", {{"length", "20 mm"}, {"width", "20 mm"}, {"height", "10 mm"}})["body_ids"][0];  // z 0..10
+  {
+    // A closed box mesh x 40..60, y 0..20, z 200..220, as a binary STL.
+    const double x0 = 40, y0 = 0, z0 = 200, x1 = 60, y1 = 20, z1 = 220;
+    const double c[8][3] = {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}};
+    const int tri[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+    std::string s(80, '\0');
+    auto put = [&](auto v) { s.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
+    put(uint32_t(12));
+    for (const auto& t : tri) {
+      for (int k = 0; k < 3; ++k) put(0.0f);
+      for (int v : t)
+        for (int k = 0; k < 3; ++k) put(float(c[v][k]));
+      put(uint16_t(0));
+    }
+    std::ofstream(dir / "scan.stl", std::ios::binary).write(s.data(), std::streamsize(s.size()));
+    // A small cloud beside the box.
+    std::ofstream(dir / "cloud.ply") << "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+                                        "-40 0 0\n-40 5 0\n-35 0 3\n-35 5 6\n";
+  }
+  ImportOptions o;
+  o.viewer = false;
+  import_file(doc, dir / "scan.stl", o);
+  import_file(doc, dir / "cloud.ply", o);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  {
+    const Scene s = resolve(doc);
+    int meshes = 0, clouds = 0;
+    for (const auto& id : s.all_bodies()) {
+      meshes += s.node(id)->representation == "mesh";
+      clouds += s.node(id)->representation == "points";
+    }
+    CHECK_EQ(meshes, 1);
+    CHECK_EQ(clouds, 1);
+  }
+  // To all from below the box: through the box alone (the scan above is not modelled on), ending at its top.
+  const json below = square_profile(doc, -5);
+  const Plan p = plan_ops(doc, {make_feature_op("extrude", "All", {{"profiles", below}, {"extent", "all"}, {"operation", "cut"}})});
+  CHECK_EQ(p.tools.size(), 1u);
+  CHECK_NEAR(top_of(*p.tools.at(0).shape), 10, 1e-4);
+  feature_cmd(doc, "extrude", {{"profiles", below}, {"extent", "all"}, {"operation", "cut"}});
+  CHECK_NEAR(volume_of_node(doc, resolve(doc), box), 4000 - 1000, 1e-4);
+  // To a tilted plane about z 150: past twice the solids' size, inside the scan's. The new body ends on the plane.
+  const json beside = square_profile(doc, 0, -30, -5, 10);  // x -30..-20, y -5..5
+  const json made = feature_cmd(doc, "extrude", {{"profiles", beside}, {"extent", "to_face"}, {"extent_face", json::array({json{{"origin", {0, 0, 150}}, {"normal", {0.1, 0, 1}}}})}, {"operation", "new"}});
+  const std::string body = made["body_ids"][0];
+  CHECK_NEAR(top_of(node_world_shape(doc, resolve(doc), body)), 153, 1e-3);  // at x = -30: 150 + 0.1 * 30
 }
 
 // To face as Fusion's To object: a curved face, extended past its edges unless Extend is off; an offset past or short of the
@@ -2302,6 +2744,36 @@ TEST(an_equation_curve_follows_its_parameters_within_its_tolerance) {
   CHECK_THROWS(commands::run("sketch", {{"geometry", mixed}}, &doc));
 }
 
+// MCP stress test #23: parameters that only an equation curve names (an ellipse's half axes) were listed with used_by
+// [] and could be deleted; a rename left the equation naming the old name.
+TEST(params_used_by_sees_equation_curves) {
+  Document doc = Document::create();
+  commands::run("param", {{"name", "cup_a"}, {"expr", "30 mm"}}, &doc);
+  commands::run("param", {{"name", "cup_b"}, {"expr", "18 mm"}}, &doc);
+  commands::run("param", {{"name", "spare"}, {"expr", "1 mm"}}, &doc);
+  const json ellipse = {{"id", 10}, {"type", "spline"},
+                        {"equation", {{"x", "cup_a * cos(t)"}, {"y", "cup_b * sin(t)"}, {"t0", "0 deg"}, {"t1", "360 deg"}, {"tolerance", 0.01}}}};
+  const json made = commands::run("sketch", {{"name", "Cup outline"}, {"geometry", {{"entities", json::array({ellipse})}}}}, &doc);
+  const std::string sk = made["sketch_id"];
+  feature_cmd(doc, "extrude", {{"profiles", json::array({{{"sketch", sk}}})}, {"distance", "4 mm"}});
+  auto users = [&](const std::string& name) {
+    for (const auto& p : commands::run("params", json::object(), &doc))
+      if (p["name"] == name) return p["used_by"];
+    return json();
+  };
+  CHECK(users("cup_a") == json::array({"Cup outline"}));
+  CHECK(users("cup_b") == json::array({"Cup outline"}));
+  CHECK(users("spare") == json::array());
+  CHECK_THROWS(commands::run("param_delete", {{"name", "cup_a"}}, &doc));
+  // A rename follows into the equation, and the outline still regenerates from it.
+  commands::run("param", {{"name", "cup_a"}, {"rename", "cup_width"}}, &doc);
+  CHECK(users("cup_width") == json::array({"Cup outline"}));
+  commands::run("param", {{"name", "cup_width"}, {"expr", "32 mm"}}, &doc);
+  const Scene s = resolve(doc);
+  CHECK(s.unresolved.empty());
+  CHECK_EQ(s.sketch(sk)->geometry["entities"][0]["equation"]["x"].get<std::string>(), std::string("cup_width * cos(t)"));
+}
+
 // Gap log #14: an axis through two free points; combine with several targets; a sketch pattern given only its seeds
 // and inputs.
 TEST(axis_through_free_points_combine_with_several_targets_and_sketch_patterns) {
@@ -2814,4 +3286,46 @@ TEST(bodies_moved_out_of_a_deleted_component_stay) {
   commands::run("delete", {{"target", resolve(doc).node(lid)->source_op}}, &doc);
   unchanged(out, out0);
   for (const auto& u : resolve(doc).unresolved) CHECK(u.op_type == "transform" || u.op_type == "reparent");  // of the lid, into the lid
+}
+
+// A name holds for a body's whole life (a rename is no timeline step): a rolled-back scene and a regenerated body keep
+// the latest name, while the rename stays in the file's history for the diff, the merge and undo.
+TEST(a_name_holds_for_the_whole_life_of_a_body) {
+  Document doc = Document::create();
+  commands::run("param", {{"name", "len"}, {"expr", "20 mm"}}, &doc);
+  const json plate = feature_cmd(doc, "box", {{"length", "len"}, {"width", "20 mm"}, {"height", "5 mm"}});
+  const std::string body = plate["body_ids"][0];
+  const json later = feature_cmd(doc, "box", {{"x", "50 mm"}, {"length", "10 mm"}, {"width", "10 mm"}, {"height", "5 mm"}});
+  const std::string before_text = doc.serialize();
+  const Document before = Document::parse(before_text);
+  commands::run("rename", {{"target", body}, {"name", "Base plate"}}, &doc);
+  CHECK_EQ(resolve(doc).node(body)->name, std::string("Base plate"));
+  // Rolled back to the later box (it is being edited): the plate exists there and is called what it is called now.
+  CHECK_EQ(resolve(doc, later["feature_id"]).node(body)->name, std::string("Base plate"));
+  CHECK(resolve(doc, later["feature_id"]).unresolved.empty());
+  // Rolled back to the plate's own feature: no plate yet, and the rename is no unresolved op.
+  const Scene first = resolve(doc, plate["feature_id"]);
+  CHECK(!first.node(body) && first.unresolved.empty());
+  // Regenerated (new geometry, same node): the name stays.
+  const std::string key = resolve(doc).node(body)->body_key;
+  commands::run("param", {{"name", "len"}, {"expr", "30 mm"}}, &doc);
+  const Scene now = resolve(doc);
+  CHECK(now.node(body)->body_key != key);
+  CHECK_EQ(now.node(body)->name, std::string("Base plate"));
+  CHECK_EQ(resolve(doc, later["feature_id"]).node(body)->name, std::string("Base plate"));
+  // Version aware: the diff still says renamed, and a rename on one side merges with a design change on the other.
+  Document renamed = Document::parse(before_text);
+  commands::run("rename", {{"target", body}, {"name", "Base plate"}}, &renamed);
+  bool said = false;
+  const json diff = semantic_diff(before, renamed);
+  for (const auto& c : diff["changes"]) said = said || c.value("change", std::string()) == "renamed";
+  CHECK(said);
+  Document edited = Document::parse(before_text);
+  commands::run("param", {{"name", "len"}, {"expr", "30 mm"}}, &edited);
+  const FileMerge m = merge_files(before_text, renamed.serialize(), edited.serialize());
+  CHECK(m.error.empty() && m.conflicts.empty());
+  const Document merged = Document::parse(m.text());
+  CHECK_EQ(resolve(merged).node(body)->name, std::string("Base plate"));
+  CHECK_EQ(resolve(merged, later["feature_id"]).node(body)->name, std::string("Base plate"));
+  CHECK_NEAR(total_volume(merged), 30 * 20 * 5 + 10 * 10 * 5, 1e-6);
 }

@@ -35,6 +35,26 @@ json transaction_policy() {
     {"expected_revision","Use base_revision for every staged command and commit; staging does not advance the live revision."},
     {"recovery","After reconnect, bind the same target and query request_status for any uncertain commit. Discarded transactions cannot resume: inspect current context, begin a new transaction and replan with new request IDs."}};
 }
+json live_read_defaults(const std::string& name, json args) {
+  if (name != "features" && name != "ops") return args;
+  if (!args.contains("limit")) args["limit"] = live_page_limit;
+  if (!args.contains("detail")) args["detail"] = "compact";
+  return args;
+}
+void add_guide(json& out, const json& args) {
+  if (args.value("include_example", false)) out["guide"] = live_guide();
+  if (args.value("include_guide", false)) out["agent_guide"] = guide_index();
+  if (const auto id = args.value("guide_section", std::string()); !id.empty()) {
+    try {
+      out["agent_guide_section"] = guide_section(id);
+    } catch (const std::exception& e) {
+      json ids = json::array();
+      const json index = guide_index();
+      for (const auto& s : index["sections"]) ids.push_back(s["id"]);
+      out["agent_guide_section"] = {{"error", e.what()}, {"sections", ids}};
+    }
+  }
+}
 json live_guide() {
   return {{"transactions",transaction_policy()},{"identifiers","result.feature_id identifies a history operation; result.body_ids identifies its output bodies; result.sketch_id identifies a sketch. Legacy result.ids contains operation IDs, not body IDs."},
     {"changes","changes.scope=transaction means cumulative changes since transaction_begin; command means this command only. result identifies the last modeling command, including at transaction_commit."},
@@ -81,10 +101,11 @@ const json& live_tools() {
   static const json tools=[] {
   json out=json::array();
   auto add=[&](const std::string& name,const std::string& description,json schema){out.push_back({{"name",name},{"description",description},{"inputSchema",schema},{"outputSchema",live_output_schema(name)},{"annotations",{{"readOnlyHint",!live_mutation(name)},{"openWorldHint",false}}}});};
-  add("live_diagnostics","Start here: compact read-only connection, target, permissions, units, revision, transaction state and next calls. Set include_example for a typed-ID workflow and include_guide for the agent guide (units, frames, sketch geometry, references, feature conventions; also the MCP resource opad://guide/agent).",object({{"include_example",{{"type","boolean"},{"default",false}}},{"include_guide",{{"type","boolean"},{"default",false}}}}));
+  add("live_diagnostics","Start here: compact read-only connection, target, permissions, units, revision, transaction state and next calls. Set include_example for a typed-ID workflow and include_guide for the agent guide's index (units, frames, sketch geometry, references, feature conventions), then guide_section=<id> for one section (\"all\": the whole guide, also the MCP resource opad://guide/agent; one section: opad://guide/agent#<id>).",object({{"include_example",{{"type","boolean"},{"default",false}}},{"include_guide",{{"type","boolean"},{"default",false}}},{"guide_section",{{"type","string"}}}}));
   add("live_instances","List running OPAD windows. Choose the intended instance and document explicitly.",object());
   add("live_bind","Bind this connection to exactly one instance and document target; never follows a newly opened document.",object({{"instance",str()},{"target",str()}},{"instance","target"}));
-  add("live_state","Current revision, camera, selection, edit session and bounded recent changes.",object());
+  add("live_state","Current revision (revision_change: what moved it; view edits such as hides do not), camera, selection, edit session and the last command's changes.",
+      object({{"change_history",{{"type","boolean"},{"default",false},{"description","All kept changes (up to 20), not only the last."}}}}));
   add("wait_for_idle","Wait without blocking the UI, up to 10 seconds, for this connection to be ready. Human editors return immediately with idle=false. Does not cancel work or reserve an edit lock; check revision before writing.",object({{"timeout_ms",{{"type","integer"},{"minimum",0},{"maximum",10000},{"default",2000}}}}));
   add("save","Save the committed live document to disk without a dialog. Omit path to save to its current file; an unsaved document needs an absolute .opad path. Saving to another existing file requires overwrite=true. Finish active editors and commit/cancel previews or transactions first. Requires edit access. Does not add an Undo step or change revision. Reuse request_id only to retrieve the same save receipt.",object({{"path",{{"type","string"},{"minLength",1},{"maxLength",32767}}},{"overwrite",{{"type","boolean"},{"default",false}}},{"expected_revision",revision()},{"request_id",str()}},{"expected_revision","request_id"}));
   // An agent starts without a person or the CLI: a document opened or made in the bound window (also from its start page).
@@ -94,6 +115,10 @@ const json& live_tools() {
   add("live_select","Select up to 25 bodies or subshapes of the same kind in the viewport. Selection is applied asynchronously; inspect live_state afterwards. Does not edit geometry.",object({{"refs",{{"type","array"},{"items",{{"type",{"string","object"}}}},{"minItems",1},{"maxItems",25}}},{"expected_revision",revision()}},{"refs","expected_revision"}));
   add("request_status","Find an earlier request's committed, failed, cancelled or pending receipt after reconnecting.",object({{"request_id",str()}},{"request_id"}));
   add("stop","Cancel unfinished agent work and remove temporary previews. Completed edits remain undoable.",object());
+  // What the assistant is working on, in its own few words: OPAD's AI chip and a heading in the AI activity panel (the
+  // panel's rows give the details). Changes nothing in the document.
+  add("set_phase","Tell the user in a few words what you are working on, e.g. \"Designing the mounting bracket\". Shown in OPAD's AI chip and as a heading in its activity panel until the next call. Call it at each new stage, not each step; empty clears. Changes nothing.",
+      object({{"title",{{"type","string"},{"maxLength",80},{"description","At most about 6 words, in the user's language."}}}},{"title"}));
   // Gap log #14: the document's own undo and redo, one step each (an agent's commit, a batch or a person's edit).
   for(const auto name:{"undo","redo"})
     add(name,std::string(name)=="undo"?"Undo the document's last step (whoever made it), as Edit > Undo does; not during a transaction. The reply names the step.":"Redo the step undo took back, as Edit > Redo does.",
@@ -120,6 +145,8 @@ const json& live_tools() {
   render["edge_lines"]={{"type","boolean"},{"default",false},{"description","Draw the model's edges as dark lines, hidden behind nearer surfaces."}};
   render["highlight"]={{"type","array"},{"items",{{"type","string"}}},{"maxItems",200},{"description","Face and edge references to tint in orange, e.g. [\"<body>/face/3\", \"<body>/edge/7\"]."}};
   render["shading"]={{"type","string"},{"enum",{"flat","smooth"}},{"default","flat"},{"description","smooth shades with vertex normals, so curved surfaces look curved."}};
+  render["cloud_color"]={{"type","string"},{"enum",{"own","height"}},{"default","own"},{"description","Point clouds: own colours, or by height above height_plane (legend)."}};
+  render["height_plane"]={{"type","object"},{"description","Plane input for cloud_color height; default: each cloud's dominant plane. result.cloud_height gives the range."}};
   render["visible_ids"]={{"type","boolean"},{"default",false},{"description","List the rendered bodies' ids (result.visible_ids); by default only visible_count."}};
   json batchSteps=json::array();
   const std::set<std::string> batchCommands={"component","param","sketch","sketch_edit","align_sketch","feature","feature_edit","rename","reparent","appearance","transform","joint"};
@@ -134,9 +161,10 @@ const json& live_tools() {
     }
     batchSteps.push_back(object({{"id",str()},{"command",{{"enum",{command.name}}}},{"arguments",arguments},{"references",{{"type","array"},{"items",{{"type","object"}}},{"maxItems",100}}}},{"id","command","arguments"}));
   }
-  add("model_batch","Execute 1-100 typed modeling steps atomically with per-step receipts. An identifier string may refer to an earlier step's result as @{<step id>#/<path in that step's result>}: with a step {\"id\":\"cabin\",\"command\":\"feature\",...}, @{cabin#/body_ids/0} is its first body and @{cabin/body_ids/0} is the same. Paths start at the step's result, without /result/: feature steps have feature_id and body_ids (mirror and patterns also all_body_ids), sketch steps sketch_id, component steps component_id. @{pat#/body_ids/*} is the whole list wherever a list is accepted, e.g. targets:[\"@{pat#/body_ids/*}\"]. A reference may also name a step of an earlier batch on the same connection when this batch has no step with that id. Feature steps take body_name, color and parent for the bodies they make; parent here is the default component for all of them. Validates all inputs/dependencies first. Failure discards this whole batch, retaining previous staged work. Uses normal transaction/preview, revision, Stop and Undo semantics. Commit and save remain explicit separate checkpoints; computed receipts do not imply persistence. No file operations or nested batches.",object({
+  add("model_batch","Execute 1-100 typed modeling steps atomically with per-step receipts. An identifier string may refer to an earlier step's result as @{<step id>#/<path in that step's result>}: with a step {\"id\":\"cabin\",\"command\":\"feature\",...}, @{cabin#/body_ids/0} is its first body and @{cabin/body_ids/0} is the same. Paths start at the step's result, without /result/: feature steps have feature_id and body_ids (mirror and patterns also all_body_ids), sketch steps sketch_id, component steps component_id. @{pat#/body_ids/*} is the whole list wherever a list is accepted, e.g. targets:[\"@{pat#/body_ids/*}\"]. A reference may also name a step of an earlier batch on the same connection when this batch has no step with that id. Feature steps take body_name, color and parent for the bodies they make; parent here is the default component for all of them. Validates all inputs/dependencies first. Each step's new and changed solids are validated as one feature call's are. Failure discards this whole batch, retaining previous staged work; failed_step names the failing step. Uses normal transaction/preview, revision, Stop and Undo semantics. Commit and save remain explicit separate checkpoints; computed receipts do not imply persistence. No file operations or nested batches.",object({
     {"steps",{{"type","array"},{"items",{{"anyOf",batchSteps}}},{"minItems",1},{"maxItems",100}}},
     {"transaction",str()},{"preview",{{"type","boolean"},{"default",false}}},{"expected_revision",revision()},{"request_id",str()},{"verbosity",verbosity()},
+    {"validate",{{"type","string"},{"enum",{"each","final"}},{"default","each"},{"description","final: steps may pass through regenerate errors; only the end state is checked (final_check)"}}},
     {"parent",{{"type",{"string","null"}},{"description","Default component for every body the feature steps make (a step's own parent wins); a component id or @{step#/component_id} of an earlier component step."}}},
     {"component",{{"type",{"string","null"}},{"description","Default component for feature and sketch steps (a step's own wins)."}}}
   },{"steps","expected_revision","request_id"}));
@@ -144,6 +172,11 @@ const json& live_tools() {
   for(const auto& c:commands::list())if(!excluded.count(c.name)) {
     auto schema=command_schema(c,true);
     if(c.name=="sketch_edit")schema["properties"]["geometry"]=brief_geometry();  // the sketch tool has the full schema (B12)
+    if(c.name=="features" || c.name=="ops"){  // pages of compact items by default (live_read_defaults)
+      schema["properties"]["offset"]={{"type","integer"},{"minimum",0},{"default",0}};
+      schema["properties"]["limit"]={{"type","integer"},{"minimum",1},{"maximum",500},{"default",live_page_limit},{"description","result: items, total, next_offset (null at the end)"}};
+      schema["properties"]["detail"]["default"]="compact";
+    }
     schema["properties"]["transaction"]=str();
     if(live_mutation(c.name)) {
       schema["properties"]["expected_revision"]=revision();schema["properties"]["request_id"]=str();
@@ -153,7 +186,8 @@ const json& live_tools() {
       // measure writes only with pin, explode only with name or update: then (and only then) they need the revision
       // and a request id.
       if(c.name=="measure")schema["properties"]["pin"]={{"type","boolean"},{"default",false},{"description","Append a measurement op; then expected_revision and request_id are required. Without pin, measure is a read."}};
-      else if(c.name!="explode"){schema["required"].push_back("expected_revision");schema["required"].push_back("request_id");}
+      // joint_set likewise writes only without preview (a preview only reports, #26).
+      else if(c.name!="explode" && c.name!="joint_set"){schema["required"].push_back("expected_revision");schema["required"].push_back("request_id");}
     }
     add(c.name,c.description,schema);
   }
@@ -190,9 +224,10 @@ const json& git_tools(bool live) {
       add("git_diff","What changed from from to to: per file added/deleted line counts (git diff --numstat), and for each .opad (up to 10) OPAD's semantic diff (summary, relation, changes: parameters, sketches, features, bodies). Untracked files are not listed."+std::string(isLive?" The work tree side is the file on disk: the open document's unsaved changes are not in it.":""),
           {{"from",text("Revision (default HEAD).")},{"to",text("Revision (default: the work tree).")},{"path",text("Only this path.")}},json::array(),false);
       add("git_fetch","Fetch remote (default: every remote) so ahead/behind are current. Changes no local branch or file; nothing is pruned.",{{"remote",text("A remote's name.")}},json::array(),true,true);
-      add("git_init","Make "+std::string(isLive?"folder (default: the open document's folder, which must hold the document)":"repo")+" a git repository as OPAD's Set up repository does: initial branch (default the user's setting, main), .gitattributes routing .opad to OPAD's merge and diff driver, .gitignore, Git LFS for assets/ when installed, and this OPAD as the driver. Refuses (already_a_repository) a folder inside a work tree. paths: commit them (with .gitattributes and .gitignore) as the first commit; refused while the initial branch is protected and commits there are refused"+prot+".",
-          isLive?json{{"folder",text("Absolute folder.")},{"branch",text("Initial branch.")},{"paths",{{"type","array"},{"items",text("Path relative to the folder.")},{"minItems",1},{"maxItems",1000}}},{"message",message}}
-                :json{{"branch",text("Initial branch.")},{"paths",{{"type","array"},{"items",text("Path relative to the folder.")},{"minItems",1},{"maxItems",1000}}},{"message",message}},json::array(),true);
+      const json ignore={{"type",json::array({"array","boolean"})}};  // .gitignore groups (guide), false: none
+      add("git_init","Make "+std::string(isLive?"folder (default: the open document's folder, which must hold the document)":"repo")+" a git repository as OPAD's Set up repository does: initial branch (default the user's setting, main), .gitattributes routing .opad to OPAD's merge and diff driver, .gitignore, Git LFS for assets/ when installed, and this OPAD as the driver. Refuses (already_a_repository) a folder inside a work tree."+std::string(isLive?" Refuses (shared_folder) the document's folder shared with other files unless own_folder (ask the user): true moves the document into a new folder of its own first (moved_to), false keeps the folder.":"")+" paths: commit them (with .gitattributes and .gitignore) as the first commit; refused while the initial branch is protected and commits there are refused"+prot+".",
+          isLive?json{{"folder",text("Absolute folder.")},{"own_folder",{{"type","boolean"},{"description","Shared folder: true moves the document out first, false keeps it."}}},{"branch",text("Initial branch.")},{"ignore",ignore},{"paths",{{"type","array"},{"items",text("Path relative to the folder.")},{"minItems",1},{"maxItems",1000}}},{"message",message}}
+                :json{{"branch",text("Initial branch.")},{"ignore",ignore},{"paths",{{"type","array"},{"items",text("Path relative to the folder.")},{"minItems",1},{"maxItems",1000}}},{"message",message}},json::array(),true);
       add("git_branch_create","Create branch name at from (default HEAD) and switch to it (switch=false: only create). From HEAD uncommitted changes stay as they are; from another commit it refuses uncommitted changes."+saved+" Refuses an existing name (branch_exists), an invalid one, and a protected name"+prot+" (branching from a protected one is fine).",
           {{"name",text("New branch name.")},{"from",text("Branch or revision to start at.")},{"switch",{{"type","boolean"},{"default",true}}}},{"name"},true);
       add("git_switch","Switch to branch; a remote-tracking one (origin/x) switches to its local branch, made to follow it when missing. Refuses (uncommitted_changes, never discarding them) while tracked files have changes, and while a merge is in progress."+saved+follows,{{"branch",text("Branch to switch to.")}},{"branch"},true);

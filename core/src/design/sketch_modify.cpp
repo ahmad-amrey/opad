@@ -1,6 +1,7 @@
 #include "opad/design/sketch_modify.hpp"
 #include "opad/design/sketch_pattern.hpp"
 #include <BRepAdaptor_Curve.hxx>
+#include <gp_Vec2d.hxx>
 #include <BRepBndLib.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
@@ -26,8 +27,10 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 namespace opad::design {
@@ -40,6 +43,230 @@ std::vector<int> connected_entities(const Sketch& sk,const std::vector<int>& see
   for(size_t i=0;i<pending.size();++i)for(const auto* e:incident[pending[i]])
     if(ids.insert(e->id).second)for(int p:e->p)if(points.insert(p).second)pending.push_back(p);
   return {ids.begin(),ids.end()};
+}
+namespace {
+// A curve's two ends (none for a circle, an ellipse or a closed spline).
+bool curve_ends(const SkEntity& e,int& a,int& b) {
+  if(e.type==SkEntity::Type::Line && e.p.size()>=2){a=e.p[0];b=e.p[1];return true;}
+  if(e.type==SkEntity::Type::Arc && e.p.size()>=3){a=e.p[1];b=e.p[2];return true;}
+  if(e.type==SkEntity::Type::Spline && e.p.size()>=2 && !e.periodic && e.p.front()!=e.p.back()){a=e.p.front();b=e.p.back();return true;}
+  return false;
+}
+}
+std::vector<int> chain_entities(const Sketch& sk,const std::vector<int>& seeds) {
+  // Every curve end, ends in one place (1e-6 mm, as offset_groups and sketch_wire join curves) as one node: a grid of
+  // 1e-6 cells, each end against the 3 x 3 cells round it (a converted drawing's 100k curves, many ends on one x).
+  std::map<int,int> parent;
+  auto root=[&](int p){while(parent[p]!=p)p=parent[p]=parent[parent[p]];return p;};
+  for(const auto& e:sk.entities){int a,b;if(curve_ends(e,a,b)){parent.emplace(a,a);parent.emplace(b,b);}}
+  std::map<std::pair<long long,long long>,std::vector<int>> cells;
+  for(const auto& [p,unused]:parent)if(const SkPoint* q=sk.point(p)) {
+    const long long cx=std::llround(q->x/1e-6),cy=std::llround(q->y/1e-6);
+    for(long long i=cx-1;i<=cx+1;++i)for(long long j=cy-1;j<=cy+1;++j)
+      if(auto it=cells.find({i,j});it!=cells.end())for(int o:it->second) {
+        const SkPoint* r=sk.point(o);
+        if(std::hypot(q->x-r->x,q->y-r->y)<=1e-6)parent[root(p)]=root(o);
+      }
+    cells[{cx,cy}].push_back(p);
+  }
+  // A curve closed on itself (both ends one node: a teardrop) is a chain of its own, never linked.
+  auto open=[&](const SkEntity& e){int a,b;return curve_ends(e,a,b) && root(a)!=root(b);};
+  auto node=[&](const SkEntity& e,bool first){int a,b;curve_ends(e,a,b);return root(first?a:b);};
+  std::map<int,std::vector<const SkEntity*>> at;  // node -> the open curves ending there
+  for(const auto& e:sk.entities)if(open(e)){at[node(e,true)].push_back(&e);at[node(e,false)].push_back(&e);}
+  // The way a curve leaves its first or last end (curve_ends' a or b; unit, in the sketch plane): the derivative of its edge
+  // at the parameter end lying there.
+  std::map<std::pair<int,bool>,gp_Vec2d> leaving;
+  auto away=[&](const SkEntity& e,bool first)->gp_Vec2d {
+    const auto key=std::make_pair(e.id,first);
+    if(auto it=leaving.find(key);it!=leaving.end())return it->second;
+    gp_Vec2d dir(0,0);
+    try {
+      int a,b;
+      const TopoDS_Edge edge=curve_ends(e,a,b)?entity_edge(sk,e,Frame{}):TopoDS_Edge();
+      const SkPoint* q=sk.point(first?a:b);
+      if(!edge.IsNull() && q) {
+        BRepAdaptor_Curve c(edge);
+        const double f=c.FirstParameter(),l=c.LastParameter();
+        const gp_Pnt here(q->x,q->y,0);
+        const bool atFirst=c.Value(f).Distance(here)<=c.Value(l).Distance(here);
+        gp_Pnt p;gp_Vec d;c.D1(atFirst?f:l,p,d);
+        if(!atFirst)d.Reverse();  // the derivative runs with the parameter: into the curve at its first end, out at its last
+        if(d.Magnitude()<1e-12)d=gp_Vec(p,c.Value(atFirst?f+1e-3*(l-f):l-1e-3*(l-f)));  // a cusp at the end: towards a point just inside
+        if(d.Magnitude()>1e-12){dir=gp_Vec2d(d.X(),d.Y());if(dir.Magnitude()>1e-12)dir.Normalize();}
+      }
+    }catch(const Standard_Failure&){}
+    leaving.emplace(key,dir);
+    return dir;
+  };
+  // The curves of its kind (construction or not) ending with `e` at its end `first`.
+  auto others=[&](const SkEntity& e,bool first){
+    std::vector<const SkEntity*> out;
+    for(const SkEntity* c:at[node(e,first)])if(c!=&e && c->construction==e.construction)out.push_back(c);
+    return out;
+  };
+  // Where several curves branch: the one carrying on smoothly from `e` (turning at most 15 degrees, clearly the nearest).
+  constexpr double kSmooth=15*M_PI/180,kClear=1*M_PI/180;
+  std::map<std::pair<int,bool>,const SkEntity*> smoothest;
+  auto smooth=[&](const SkEntity& e,bool first)->const SkEntity* {
+    const auto key=std::make_pair(e.id,first);
+    if(auto it=smoothest.find(key);it!=smoothest.end())return it->second;
+    const int n=node(e,first);
+    const gp_Vec2d inward=-away(e,first);
+    const SkEntity* to=nullptr;double best=1e300,second=1e300;
+    for(const SkEntity* c:others(e,first)) {
+      const gp_Vec2d out=away(*c,node(*c,true)==n);
+      if(inward.Magnitude()<1e-12 || out.Magnitude()<1e-12)continue;
+      const double turn=std::fabs(inward.Angle(out));
+      if(turn<best){second=best;best=turn;to=c;}else if(turn<second)second=turn;
+    }
+    if(best>kSmooth || second-best<kClear)to=nullptr;
+    smoothest.emplace(key,to);
+    return to;
+  };
+  // The link at a curve's end: the other curve where only two of its kind meet (any corner), and where several branch the
+  // one each of the two takes for the other's smooth way on. Links pair curve ends both ways, so following them from a curve
+  // gives one path or one loop, the same whichever of its curves it starts from or which way they were drawn.
+  struct End { const SkEntity* curve=nullptr; bool first=true; };
+  auto link=[&](const SkEntity& e,bool first)->End {
+    const auto list=others(e,first);
+    const SkEntity* to=nullptr;
+    if(list.size()==1)to=list.front();
+    else if(list.size()>1) {
+      to=smooth(e,first);
+      if(to && smooth(*to,node(*to,true)==node(e,first))!=&e)to=nullptr;
+    }
+    if(!to)return {};
+    return {to,node(*to,true)==node(e,first)};
+  };
+  std::vector<int> out;
+  std::set<int> in,settled;  // settled: the curves of a chain nothing was trimmed from, which any of them gives the same
+  for(int id:seeds) {
+    const SkEntity* seed=sk.entity(id);
+    if(!seed){if(sk.point(id) && in.insert(id).second)out.push_back(id);continue;}
+    if(settled.count(id))continue;
+    if(seed->type==SkEntity::Type::Point || !open(*seed)){if(in.insert(id).second)out.push_back(id);settled.insert(id);continue;}
+    // The path through the seed, link by link both ways, each curve with its end facing the path's front.
+    std::vector<End> path;  // each curve with its end towards the path's front
+    bool loop=false;
+    std::set<int> taken{seed->id};
+    for(End e=link(*seed,true);e.curve;) {  // towards the front, out of the seed's first end (reversed once below)
+      if(e.curve==seed){loop=true;break;}
+      if(!taken.insert(e.curve->id).second)break;
+      path.push_back({e.curve,!e.first});  // its end facing the front is the one it did not come in by
+      e=link(*e.curve,!e.first);
+    }
+    std::reverse(path.begin(),path.end());
+    path.push_back({seed,true});
+    if(!loop)for(End e=link(*seed,false);e.curve;) {  // towards the back, out of the seed's last end
+      if(!taken.insert(e.curve->id).second)break;
+      path.push_back({e.curve,e.first});
+      e=link(*e.curve,!e.first);
+    }
+    // One way along it whichever way the seed was drawn (from the end curve with the smaller id), so what is trimmed below
+    // does not depend on it.
+    if(!loop && path.size()>1 && path.front().curve->id>path.back().curve->id) {
+      std::reverse(path.begin(),path.end());
+      for(auto& p:path)p.first=!p.first;
+    }
+    bool cutSeed=false;  // the seed was a loose end, so the path was cut for it: another seed would keep another part
+    // A path whose loose end comes back to a point it already runs through (an arch's frame round to the leg's top, where
+    // the leg and the arch meet): that end's curve goes, so no three of its curves meet at a point (offset_groups would cut
+    // the chain there and close the frame on its own). The clicked curve stays: then the path is cut where it runs through
+    // that point instead, the clicked curve's side kept.
+    while(!loop && path.size()>1) {
+      std::map<int,int> count;
+      for(const auto& p:path){++count[node(*p.curve,true)];++count[node(*p.curve,false)];}
+      const int front=node(*path.front().curve,path.front().first),back=node(*path.back().curve,!path.back().first);
+      const bool atFront=count[front]>=3,atBack=!atFront && count[back]>=3;
+      if(!atFront && !atBack)break;
+      if(atFront && path.front().curve!=seed){path.erase(path.begin());continue;}
+      if(atBack && path.back().curve!=seed){path.pop_back();continue;}
+      // The seed itself is the loose end: cut the path at the link that runs through that point, keeping the seed's side.
+      cutSeed=true;
+      const int at=atFront?front:back;
+      if(atFront) {
+        size_t cut=path.size();
+        for(size_t i=0;i+1<path.size();++i)if(node(*path[i].curve,!path[i].first)==at){cut=i+1;break;}
+        if(cut==path.size())break;
+        path.resize(cut);
+      } else {
+        size_t cut=0;
+        for(size_t i=path.size()-1;i>0;--i)if(node(*path[i].curve,path[i].first)==at){cut=i;break;}
+        if(cut==0)break;
+        path.erase(path.begin(),path.begin()+cut);
+      }
+    }
+    if(in.insert(seed->id).second)out.push_back(seed->id);
+    for(const auto& p:path)if(in.insert(p.curve->id).second)out.push_back(p.curve->id);
+    // Any other curve of what is kept, as the seed, gives the same: the trimming took only loose ends, none of them the seed.
+    if(!cutSeed)for(const auto& p:path)settled.insert(p.curve->id);
+  }
+  return out;
+}
+std::vector<OffsetGroup> offset_groups(const Sketch& sk,const std::vector<int>& ids) {
+  std::vector<OffsetGroup> out;
+  std::vector<const SkEntity*> edges;  // the open curves, in the order given
+  std::vector<size_t> edgeAt,keys;  // where each open curve, and each chain of `out`, comes in `ids`
+  std::set<int> seen;
+  for(size_t at=0;at<ids.size();++at) {
+    const int id=ids[at];
+    const SkEntity* e=sk.entity(id);
+    if(!e || e->type==SkEntity::Type::Point || !seen.insert(id).second)continue;
+    const bool closedSpline=e->type==SkEntity::Type::Spline && (e->periodic || (!e->p.empty() && e->p.front()==e->p.back()));
+    if(e->type==SkEntity::Type::Circle || e->type==SkEntity::Type::Ellipse || closedSpline){out.push_back({{id},true});keys.push_back(at);continue;}
+    if((e->type==SkEntity::Type::Arc && e->p.size()<3) || e->p.size()<2)continue;
+    edges.push_back(e);edgeAt.push_back(at);
+  }
+  if(edges.empty())return out;
+  // Ends: the points by id, and points apart but in one place (1e-6 mm, as sketch_wire joins curves) as one node.
+  auto ends=[](const SkEntity& e){return e.type==SkEntity::Type::Arc?std::make_pair(e.p[1],e.p[2]):std::make_pair(e.p.front(),e.p.back());};
+  std::vector<int> pointIds;
+  for(const auto* e:edges){const auto [a,b]=ends(*e);pointIds.push_back(a);pointIds.push_back(b);}
+  std::sort(pointIds.begin(),pointIds.end());pointIds.erase(std::unique(pointIds.begin(),pointIds.end()),pointIds.end());
+  std::map<int,int> parent;
+  for(int p:pointIds)parent[p]=p;
+  auto root=[&](int p){while(parent[p]!=p)p=parent[p]=parent[parent[p]];return p;};
+  std::vector<std::pair<double,int>> byX;
+  for(int p:pointIds)if(const SkPoint* q=sk.point(p))byX.push_back({q->x,p});
+  std::sort(byX.begin(),byX.end());
+  for(size_t i=0;i<byX.size();++i)
+    for(size_t j=i+1;j<byX.size() && byX[j].first-byX[i].first<=1e-6;++j) {
+      const SkPoint *a=sk.point(byX[i].second),*b=sk.point(byX[j].second);
+      if(std::hypot(a->x-b->x,a->y-b->y)<=1e-6)parent[root(byX[i].second)]=root(byX[j].second);
+    }
+  std::map<int,std::vector<size_t>> at;  // node -> the curves ending there (twice for a curve with both ends there)
+  for(size_t k=0;k<edges.size();++k){const auto [a,b]=ends(*edges[k]);at[root(a)].push_back(k);at[root(b)].push_back(k);}
+  // Each chain runs on through nodes where exactly two of the curves meet and stops where one ends or several branch.
+  std::vector<bool> used(edges.size(),false);
+  auto other=[&](size_t k,int node){const auto [a,b]=ends(*edges[k]);return root(a)==node?root(b):root(a);};
+  auto walk=[&](size_t from,int node,std::vector<size_t>& chain){
+    while(at[node].size()==2) {
+      const auto& two=at[node];
+      const size_t next=two[0]==from?two[1]:two[0];
+      if(used[next])break;
+      used[next]=true;chain.push_back(next);node=other(next,node);from=next;
+    }
+    return node;
+  };
+  for(size_t k=0;k<edges.size();++k) {
+    if(used[k])continue;
+    used[k]=true;
+    const auto [a,b]=ends(*edges[k]);
+    std::vector<size_t> forward{k},backward;
+    const int last=walk(k,root(b),forward),first=walk(k,root(a),backward);
+    OffsetGroup g;
+    for(auto it=backward.rbegin();it!=backward.rend();++it)g.ids.push_back(edges[*it]->id);
+    for(size_t i:forward)g.ids.push_back(edges[i]->id);
+    g.closed=first==last;
+    out.push_back(std::move(g));keys.push_back(edgeAt[k]);  // its first curve in `ids`: the earlier ones are in other chains
+  }
+  std::vector<size_t> order(out.size());
+  for(size_t i=0;i<order.size();++i)order[i]=i;
+  std::stable_sort(order.begin(),order.end(),[&](size_t x,size_t y){return keys[x]<keys[y];});
+  std::vector<OffsetGroup> sorted;
+  for(size_t i:order)sorted.push_back(std::move(out[i]));
+  return sorted;
 }
 std::vector<int> rigid_closure(const Sketch& sk,const std::vector<int>& ids) {
   std::vector<int> out=ids;std::set<int> in(ids.begin(),ids.end());
@@ -85,6 +312,37 @@ std::vector<int> transform_entities(Sketch& sk,const std::vector<int>& picked,co
     follow(c);
   }
   sk.validate();return result;
+}
+
+std::vector<int> mirror_entities(Sketch& sk,const std::vector<int>& picked,int axis,SketchTransform t,MirrorResult result) {
+  if(axis) {
+    const auto* line=sk.entity(axis);
+    if(!line || line->type!=SkEntity::Type::Line)throw Error("pick a line to mirror about");
+    const auto a=*sk.point(line->p[0]),b=*sk.point(line->p[1]);
+    if(std::hypot(b.x-a.x,b.y-a.y)<1e-12)throw Error("the mirror line has no length");
+    t.angle=2*std::atan2(b.y-a.y,b.x-a.x);t.cx=a.x;t.cy=a.y;
+  }
+  t.mirror=true;t.x=t.y=0;t.scale=1;
+  std::vector<int> sources;
+  for(int id:picked)if(id!=axis && sk.entity(id) && std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);
+  if(sources.empty())throw Error("select curves to mirror");
+  if(result==MirrorResult::Flip)return transform_entities(sk,sources,t,false);
+  if(result==MirrorResult::Symmetric && !axis) {  // a fixed construction line along the axis, for the constraints to name
+    const double half=t.angle/2;
+    const int a=sk.add_point(t.cx,t.cy,true),b=sk.add_point(t.cx+std::cos(half),t.cy+std::sin(half),true);
+    axis=sk.add_line(a,b,true);sk.entity(axis)->fixed=true;
+  }
+  const auto copies=transform_entities(sk,sources,t,true);
+  if(result==MirrorResult::Symmetric) {
+    std::set<std::pair<int,int>> points;
+    for(size_t i=0;i<sources.size();++i) {
+      const auto source=*sk.entity(sources[i]),copy=*sk.entity(copies[i]);
+      for(size_t k=0;k<source.p.size();++k)points.insert({source.p[k],copy.p[source.type==SkEntity::Type::Arc&&k>0?3-k:k]});
+      if(source.type==SkEntity::Type::Circle)sk.add_constraint(SkConstraint::Type::Equal,{source.id,copy.id});
+    }
+    for(auto [a,b]:points)sk.add_constraint(SkConstraint::Type::Symmetric,{a,b,axis});
+  }
+  return copies;
 }
 
 bool align_ends(const Sketch& sk,int curve,int& a,int& b) {
@@ -177,7 +435,35 @@ namespace {
 // The kernel's offset of the chain `ids` of `sk`, appended to `into` (which may be `sk`): the curves made, in order.
 std::vector<int> offset_into(const Sketch& sk,Sketch& into,const std::vector<int>& ids,double distance,bool round) {
   if(!std::isfinite(distance)||std::fabs(distance)<1e-9)throw Error("offset distance must be nonzero");
-  auto wire=sketch_wire(sk,Frame{},ids);BRepOffsetAPI_MakeOffset offset(wire,round?GeomAbs_Arc:GeomAbs_Intersection);
+  auto wire=sketch_wire(sk,Frame{},ids);
+  // An open chain offsets to one side (the sign picks which), as a parallel copy: the kernel's closed result for an open
+  // wire went round both sides with end caps (a "racetrack"). A closed chain offsets inward or outward.
+  TopoDS_Vertex first,last;
+  TopExp::Vertices(wire,first,last);
+  const bool open=!first.IsNull() && !last.IsNull() && !first.IsSame(last);
+  // Straight lines along one line give the kernel no plane to offset in: they move along their normal by hand, their shared
+  // ends shared again (positive: to the left of the first line's direction).
+  if(open) {
+    std::vector<const SkEntity*> lines;
+    for(int id:ids)if(const SkEntity* e=sk.entity(id);e && e->type==SkEntity::Type::Line && e->p.size()==2)lines.push_back(e);
+    if(!lines.empty() && lines.size()==ids.size()) {
+      const SkPoint *a=sk.point(lines[0]->p[0]),*b=sk.point(lines[0]->p[1]);
+      const double len=std::hypot(b->x-a->x,b->y-a->y);
+      bool collinear=len>1e-12;
+      const double ux=collinear?(b->x-a->x)/len:1,uy=collinear?(b->y-a->y)/len:0;
+      for(const SkEntity* e:lines)
+        for(int pid:e->p){const SkPoint* q=sk.point(pid);collinear=collinear && std::fabs((q->x-a->x)*uy-(q->y-a->y)*ux)<1e-9;}
+      if(collinear) {
+        std::map<int,int> moved;  // source point -> its offset copy
+        std::vector<int> made;
+        auto copy=[&](int pid){auto it=moved.find(pid);if(it!=moved.end())return it->second;const SkPoint* q=sk.point(pid);
+          return moved[pid]=into.add_point(q->x-uy*distance,q->y+ux*distance);};
+        for(const SkEntity* e:lines)made.push_back(into.add_line(copy(e->p[0]),copy(e->p[1])));
+        return made;
+      }
+    }
+  }
+  BRepOffsetAPI_MakeOffset offset(wire,round?GeomAbs_Arc:GeomAbs_Intersection,open?Standard_True:Standard_False);
   offset.Perform(distance);if(!offset.IsDone()||offset.Shape().IsNull())throw Error("that offset leaves no curves");
   const auto made=append_sketch_shape(into,offset.Shape());
   if(made.empty())throw Error("that offset leaves no curves");
@@ -208,9 +494,48 @@ double samples_apart(const std::vector<gp_Pnt>& a,const std::vector<gp_Pnt>& b) 
 }
 }  // namespace
 
+std::vector<int> changed_entities(const Sketch& before,const Sketch& after,bool exact) {
+  double lx=1e300,ly=1e300,hx=-1e300,hy=-1e300;
+  if(!exact)for(const Sketch* s:{&before,&after})
+    for(const auto& p:s->points){lx=std::min(lx,p.x);ly=std::min(ly,p.y);hx=std::max(hx,p.x);hy=std::max(hy,p.y);}
+  const double size=hx>=lx?std::hypot(hx-lx,hy-ly):0,still=exact?0:1e-6*std::max(1.0,size);
+  std::map<int,const SkEntity*> was;for(const auto& e:before.entities)was[e.id]=&e;
+  std::map<int,const SkPoint*> from,to;for(const auto& p:before.points)from[p.id]=&p;for(const auto& p:after.points)to[p.id]=&p;
+  std::vector<int> out;
+  for(const auto& e:after.entities) {
+    const auto it=was.find(e.id);const SkEntity* old=it==was.end()?nullptr:it->second;
+    bool same=old && old->type==e.type && old->p==e.p && (exact?old->r==e.r:std::fabs(old->r-e.r)<=still) && old->weights==e.weights;
+    for(size_t i=0;same && i<e.p.size();++i) {
+      const auto p=from.find(e.p[i]),q=to.find(e.p[i]);
+      same=p!=from.end() && q!=to.end() &&
+           (exact?p->second->x==q->second->x && p->second->y==q->second->y
+                 :std::hypot(p->second->x-q->second->x,p->second->y-q->second->y)<=still);
+    }
+    if(!same)out.push_back(e.id);
+  }
+  return out;
+}
+
 std::vector<int> offset_entities(Sketch& sk,const std::vector<int>& ids,double distance,bool round) {
   const Sketch source=sk;
   return offset_into(source,sk,ids,distance,round);
+}
+
+double offset_side(const Sketch& sk,const std::vector<int>& ids,double distance,bool round,double tx,double ty) {
+  const double d=std::fabs(distance);
+  Sketch plus,minus;
+  std::vector<int> mp,mm;
+  const bool p=try_offset(sk,plus,ids,d,round,mp),m=try_offset(sk,minus,ids,-d,round,mm);
+  if(!p || !m)return p?d:-d;
+  const std::vector<gp_Pnt> toward{gp_Pnt(tx,ty,0)};
+  return samples_apart(toward,curve_samples(plus,mp))<=samples_apart(toward,curve_samples(minus,mm))?d:-d;
+}
+
+double offset_toward(const Sketch& sk,const OffsetGroup& chain,double distance,bool round,double tx,double ty) {
+  if(chain.closed)return distance;
+  // The copy nearer the pointer lies on its side of the chain (nearer by 2|d| for a straight one, wherever the pointer is).
+  const double pointerSide=offset_side(sk,chain.ids,std::fabs(distance),round,tx,ty);
+  return distance<0?-pointerSide:pointerSide;
 }
 
 int offset_relationship(Sketch& sk,const std::vector<int>& ids,double distance,bool round,const std::string& expr) {
@@ -523,6 +848,49 @@ bool fillet_geometry(const Sketch& sk,int point,double r,FilletCorner& out) {
     }
   }
   return std::isfinite(best);
+}
+
+FilletProblem fillet_problem(const Sketch& sk,int point,double r) {
+  FilletProblem out;
+  FilletCorner f;
+  if(fillet_geometry(sk,point,r,f))return out;
+  // The curves ending there, as corner_sides counts them (construction ones left out when two others end there).
+  int all=0,drawn=0;
+  for(const auto& e:sk.entities) {
+    if(e.p.empty())continue;
+    if(e.type==SkEntity::Type::Spline && (e.p.front()==point || e.p.back()==point)){out.kind=FilletProblem::Spline;return out;}
+    const bool line=e.type==SkEntity::Type::Line;
+    if(!line && e.type!=SkEntity::Type::Arc)continue;
+    const int a=line?e.p[0]:e.p[1],b=line?e.p[1]:e.p[2];
+    if(a!=point && b!=point)continue;
+    ++all;
+    drawn+=!e.construction;
+  }
+  const int ending=drawn==2?2:all;
+  if(ending<2){out.kind=FilletProblem::TooFew;out.curves=ending;return out;}
+  if(ending>2){out.kind=FilletProblem::TooMany;out.curves=ending;return out;}
+  Side side[2];
+  if(corner_sides(sk,point,side)) {
+    // The way each curve leaves the corner: opposite ways = one runs on into the other (tangent, no corner).
+    auto leaving=[](const Side& s,double& x,double& y) {
+      if(s.line){x=s.dx;y=s.dy;return;}
+      const double rx=s.px-s.cx,ry=s.py-s.cy,k=s.start?1.0:-1.0;  // counter-clockwise from its start
+      x=-ry*k/s.R;y=rx*k/s.R;
+    };
+    double ax,ay,bx,by;
+    leaving(side[0],ax,ay);
+    leaving(side[1],bx,by);
+    if(ax*bx+ay*by<-1+1e-9){out.kind=FilletProblem::Tangent;return out;}
+  }
+  out.kind=FilletProblem::TooBig;
+  double low=0,high=r;  // the largest radius that fits, by halving: never past r
+  for(int i=0;i<40 && low==0;++i)if(fillet_geometry(sk,point,high/=2,f))low=high;
+  if(low>0) {
+    high=std::min(r,low*2);
+    for(int i=0;i<30;++i){const double mid=(low+high)/2;(fillet_geometry(sk,point,mid,f)?low:high)=mid;}
+  }
+  out.largest=low;
+  return out;
 }
 
 namespace {

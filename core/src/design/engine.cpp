@@ -26,10 +26,13 @@
 
 #include "opad/assets.hpp"
 #include "opad/geometry.hpp"
+#include "opad/mesh_edit.hpp"
+#include "opad/point_cloud.hpp"
 #include "opad/inspect.hpp"
 #include "opad/recognize.hpp"
 #include "opad/design/sketch_pattern.hpp"
 #include "opad/design/sketch_curve.hpp"
+#include "opad/design/dimensions.hpp"
 
 namespace opad::design {
 
@@ -81,7 +84,8 @@ void string_refs(const json& v, bool reference, std::set<std::string>& out) {
 }
 
 bool reference_input(const std::string& type) {
-  return type == "bodies" || type == "faces" || type == "edges" || type == "points" || type == "profiles" || type == "plane" || type == "axis" || type == "path";
+  return type == "bodies" || type == "faces" || type == "edges" || type == "points" || type == "profiles" || type == "plane" || type == "axis" || type == "path" ||
+         type == "region";
 }
 
 // Two results of one feature from equal inputs: the same topology, vertices (to about 1e-6 mm), volume, area and centre.
@@ -121,13 +125,13 @@ bool same_geometry(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   return close(ca.X(), cb.X()) && close(ca.Y(), cb.Y()) && close(ca.Z(), cb.Z());
 }
 
-bool input_shown(const InputSpec& in, const json& inputs) {
-  if (in.show_if.empty()) return true;
-  const size_t eq = in.show_if.find('=');
-  const std::string key = in.show_if.substr(0, eq);
+// One "key=value[|value]" of a show_if.
+bool condition_holds(const std::string& cond, const json& inputs) {
+  const size_t eq = cond.find('=');
+  const std::string key = cond.substr(0, eq);
   std::string have;
   if (inputs.contains(key)) have = inputs[key].is_string() ? inputs[key].get<std::string>() : inputs[key].dump();
-  std::string values = in.show_if.substr(eq + 1);
+  std::string values = eq == std::string::npos ? std::string() : cond.substr(eq + 1);
   size_t start = 0;
   while (start <= values.size()) {
     const size_t bar = values.find('|', start);
@@ -136,6 +140,17 @@ bool input_shown(const InputSpec& in, const json& inputs) {
     start = bar + 1;
   }
   return false;
+}
+
+bool input_shown(const InputSpec& in, const json& inputs) {
+  if (in.show_if.empty()) return true;
+  size_t start = 0;  // "a=x,b=y|z": every condition holds
+  while (true) {
+    const size_t comma = in.show_if.find(',', start);
+    if (!condition_holds(in.show_if.substr(start, comma == std::string::npos ? std::string::npos : comma - start), inputs)) return false;
+    if (comma == std::string::npos) return true;
+    start = comma + 1;
+  }
 }
 
 Dim dim_of(const std::string& type) { return type == "length" ? Dim::Length : type == "angle" ? Dim::Angle : Dim::None; }
@@ -170,6 +185,24 @@ TopoDS_Shape Ctx::node_shape(const std::string& node) const {
   const Node* n = scene.node(node);
   if (!n || n->kind != Node::Kind::Body) throw Error("a referenced body no longer exists");
   if (n->representation == "mesh") throw Error("Mesh objects are view-only; solid modelling requires a CAD body");
+  if (n->representation == "points") throw Error("Point clouds are measured, not modelled on: slice the cloud and sketch over the slice, or mesh it");
+  TopoDS_Shape proto = key_shape(n->body_key);
+  const gp_Trsf t = node_trsf(node);
+  return t.Form() == gp_Identity ? proto : proto.Moved(TopLoc_Location(t));
+}
+
+bool Ctx::is_mesh(const std::string& node) const {
+  const Node* n = scene.node(node);
+  if (!n || n->kind != Node::Kind::Body) return false;
+  if (n->representation == "mesh") return true;
+  if (n->representation == "points" || n->body_missing) return false;
+  return is_mesh_shape(key_shape(n->body_key));
+}
+
+TopoDS_Shape Ctx::any_shape(const std::string& node) const {
+  const Node* n = scene.node(node);
+  if (!n || n->kind != Node::Kind::Body) throw Error("a referenced body no longer exists");
+  if (n->representation == "points") throw Error("Point clouds are measured, not modelled on: slice the cloud and sketch over the slice, or mesh it");
   TopoDS_Shape proto = key_shape(n->body_key);
   const gp_Trsf t = node_trsf(node);
   return t.Form() == gp_Identity ? proto : proto.Moved(TopLoc_Location(t));
@@ -189,6 +222,67 @@ json ref_hint(const TopoDS_Shape& body_world, const TopoDS_Shape& sub) {
 }
 
 namespace {
+// A mirror's name_map: {"R": "L", "Right": "Left"} or the text "R=L, Right=Left" (";" separates too).
+std::vector<std::pair<std::string, std::string>> name_pairs(const json& v) {
+  std::vector<std::pair<std::string, std::string>> out;
+  auto trim = [](std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    return s;
+  };
+  const char* form = "name_map takes words to swap in the copies' names: {\"R\": \"L\"} or \"R=L, Right=Left\"";
+  if (v.is_null() || (v.is_string() && trim(v.get<std::string>()).empty())) return out;
+  if (v.is_object()) {
+    for (const auto& [from, to] : v.items()) {
+      if (!to.is_string() || trim(from).empty()) throw Error(form);
+      out.push_back({trim(from), trim(to.get<std::string>())});
+    }
+  } else if (v.is_string()) {
+    std::string text = v.get<std::string>();
+    std::replace(text.begin(), text.end(), ';', ',');
+    size_t at = 0;
+    while (at <= text.size()) {
+      const size_t end = std::min(text.find(',', at), text.size());
+      const std::string item = trim(text.substr(at, end - at));
+      at = end + 1;
+      if (item.empty()) continue;
+      const size_t eq = item.find('=');
+      if (eq == std::string::npos || trim(item.substr(0, eq)).empty()) throw Error(form);
+      out.push_back({trim(item.substr(0, eq)), trim(item.substr(eq + 1))});
+    }
+  } else {
+    throw Error(form);
+  }
+  return out;
+}
+
+// `name` with every whole-word occurrence of a pair's first word swapped for its second, all at once (so R=L, L=R
+// swaps both ways); the longest word wins where several start at one place. Letters and digits make words: "R" is
+// swapped in "Bracket R" and "Bracket_R", not in "Rim".
+std::string swap_words(const std::string& name, const std::vector<std::pair<std::string, std::string>>& pairs) {
+  auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || static_cast<unsigned char>(c) >= 0x80; };
+  std::string out;
+  size_t i = 0;
+  while (i < name.size()) {
+    const std::pair<std::string, std::string>* best = nullptr;
+    for (const auto& p : pairs) {
+      const std::string& w = p.first;
+      if (name.compare(i, w.size(), w) != 0) continue;
+      const size_t end = i + w.size();
+      if (word(w.front()) && i > 0 && word(name[i - 1])) continue;
+      if (word(w.back()) && end < name.size() && word(name[end])) continue;
+      if (!best || w.size() > best->first.size()) best = &p;
+    }
+    if (best) {
+      out += best->second;
+      i += best->first.size();
+    } else {
+      out += name[i++];
+    }
+  }
+  return out;
+}
+
 Ref::Kind entity_kind(const json& j) {
   const std::string kind = j.value("kind", "");
   if (kind == "face") return Ref::Kind::Face;
@@ -197,6 +291,40 @@ Ref::Kind entity_kind(const json& j) {
   throw Error("a rule selector picks faces, edges or vertices: give kind \"face\", \"edge\" or \"vertex\"");
 }
 }  // namespace
+
+json evaluate_rule_filters(const ParamTable& params, const json& filters) {
+  if (!filters.is_object()) return filters;
+  json out = filters;
+  auto length = [&](json& v, const std::string& what) {
+    if (!v.is_string()) return;
+    try {
+      v = params.length(v.get<std::string>());
+    } catch (const std::exception& e) {
+      throw Error("the rule's " + what + ": " + e.what());
+    }
+  };
+  for (const char* key : {"radius_min", "radius_max", "length_min", "length_max"})
+    if (out.contains(key)) length(out[key], key);
+  for (const char* key : {"area_min", "area_max"})
+    if (out.contains(key) && out[key].is_string()) {
+      const std::string text = out[key].get<std::string>();
+      Quantity q;
+      try {
+        q = params.eval(text);
+      } catch (const std::exception& e) {
+        throw Error(std::string("the rule's ") + key + ": " + e.what());
+      }
+      if (q.angle || (q.len != 0 && q.len != 2)) throw Error(std::string("the rule's ") + key + ": \"" + text + "\" is not an area");
+      out[key] = q.value;  // mm² (a plain number is taken as mm²)
+    }
+  if (out.contains("at_plane") && out["at_plane"].is_object() && out["at_plane"].contains("value")) length(out["at_plane"]["value"], "at_plane value");
+  if (out.contains("bounds") && out["bounds"].is_object())
+    for (const char* side : {"min", "max"})
+      if (out["bounds"].contains(side) && out["bounds"][side].is_array())
+        for (auto& v : out["bounds"][side]) length(v, std::string("bounds ") + side);
+  if (out.contains("of_face") && out["of_face"].is_object()) out["of_face"] = evaluate_rule_filters(params, out["of_face"]);
+  return out;
+}
 
 // A rule selector: every face, edge or vertex of the body (as it is just before the feature) that passes the
 // query_entities filters in "select". "expect" and "ambiguity": "unique" make a different count fail visibly.
@@ -210,7 +338,11 @@ std::vector<ResolvedRef> select_entities(const Ctx& ctx, const json& j) {
   const json& filters = j.at("select");
   const double tolerance = j.value("tolerance_mm", 1e-5);
   // TODO 11 UI-97: {"recognized":"hole","diameter":6}: the faces of the matching recognised groups, then the filters.
-  const auto [recognition, rest] = split_recognized(filters);
+  const auto [recognition, given] = split_recognized(filters);
+  const json rest = evaluate_rule_filters(ctx.params, given);  // expressions follow the parameters
+  if (rest.contains("loop") && kind != Ref::Kind::Edge) throw Error("a \"loop\" rule picks edges: give kind \"edge\"");
+  if (rest.contains("of_face") && kind != Ref::Kind::Edge) throw Error("an \"of_face\" rule picks edges: give kind \"edge\"");
+  const auto describe = entity_describer(shape, rest, tolerance);
   std::vector<int> candidates;
   if (!recognition.is_null()) {
     if (kind != Ref::Kind::Face) throw Error("a \"recognized\" rule picks faces: give kind \"face\"");
@@ -221,7 +353,7 @@ std::vector<ResolvedRef> select_entities(const Ctx& ctx, const json& j) {
   std::vector<ResolvedRef> out;
   for (int i : candidates) {
     ctx.check_cancel();
-    if (entity_matches(describe_entity(map(i + 1)), rest, tolerance)) out.push_back({body, map(i + 1), i});
+    if (entity_matches(describe(map(i + 1)), rest, tolerance)) out.push_back({body, map(i + 1), i});
   }
   const std::string what = std::string(Ref::kind_name(kind)) + (out.size() == 1 ? "" : "s");
   if (out.empty()) throw Error("the rule " + filters.dump() + " matches no " + Ref::kind_name(kind) + " of the body");
@@ -358,6 +490,7 @@ Frame plane_through(const gp_Pnt& origin, const gp_Vec& normal, const gp_Vec* x)
 
 Frame Ctx::plane(const json& in) const {
   if (!in.is_object()) throw Error("no plane was chosen");
+  if (in.contains("fit")) return fitted_plane(*this, in);  // estimated from a mesh or points (fit_refs.cpp)
   if (in.contains("normal")) {  // {"origin", "normal", "x"?} (TODO 10 B5)
     auto vec3 = [&](const char* key, gp_Vec fallback) {
       if (!in.contains(key)) return fallback;
@@ -455,6 +588,7 @@ Frame Ctx::plane(const json& in) const {
 
 gp_Ax1 Ctx::axis(const json& in) const {
   if (!in.is_object()) throw Error("no axis was chosen");
+  if (in.contains("fit")) return fitted_axis(*this, in);
   if (in.contains("direction")) {  // written out: {"direction": [x, y, z], "origin": [x, y, z]} (mcp-eval 2026-10-06, a hole's direction)
     const json& d = in["direction"];
     const json o = in.value("origin", json::array({0, 0, 0}));
@@ -595,11 +729,26 @@ struct Walk {
           s += in.name + "!" + e.what() + ";";
         }
       }
+    // Rule selectors whose values are expressions (at_plane "height", bounds ["w / 2", ...]): what they come to, so a
+    // parameter change matches again. Rules with plain numbers add nothing, keeping the fingerprints they had.
+    std::function<void(const json&)> rules = [&](const json& v) {
+      if (v.is_array())
+        for (const auto& x : v) rules(x);
+      else if (v.is_object() && v.contains("select") && v["select"].is_object()) {
+        const json given = split_recognized(v["select"]).second;
+        try {
+          if (const json value = evaluate_rule_filters(params, given); value != given) s += "rule=" + value.dump() + ";";
+        } catch (const std::exception& e) {
+          s += std::string("rule!") + e.what() + ";";
+        }
+      }
+    };
+    for (const auto& [name, value] : inputs.items()) rules(value);
     std::set<std::string> nodes, sketches, features;
     feature_refs(scene, kind, inputs, nodes, sketches, features);
     for (const auto& n : nodes) s += node_state(scene, n);
     for (const auto& id : sketches)
-      if (const SketchItem* sk = scene.sketch(id)) s += id + ":" + sk->geometry.dump() + sk->frame.to_json().dump() + ";";
+      if (const SketchItem* sk = scene.sketch(id)) s += id + ":" + fingerprint_text(sk->geometry) + sk->frame.to_json().dump() + ";";
       else s += id + ":gone;";
     for (const auto& id : features)
       if (const Feature* f = scene.feature(id)) s += id + ":" + f->result.value("plane", json()).dump() + f->result.value("axis", json()).dump() + ";";
@@ -621,7 +770,13 @@ struct Walk {
   // "Screw 7" -> "Screw 8".
   std::string copy_name(const Scene& scene, const json& pending, const std::string& source) {
     const Node* s = scene.node(source);
-    std::string base = s ? s->name : "Body";
+    return numbered_copy(scene, pending, s ? s->name : "Body", false);
+  }
+
+  // `base` itself when no body has that name and `free` is set, else `base` (its own number dropped) with the next number
+  // no body has.
+  std::string numbered_copy(const Scene& scene, const json& pending, std::string base, bool free) {
+    const std::string whole = base;
     int from = 1;
     const size_t space = base.find_last_of(' ');
     if (space != std::string::npos && space + 1 < base.size() && base.size() - space <= 7 &&
@@ -636,14 +791,17 @@ struct Walk {
       for (const auto& e : *timeline) {
         const json& d = e.data();
         if (e.op->type == "rename" && d.contains("name") && d["name"].is_string()) history_names->insert(d["name"].get<std::string>());
-        if (e.op->type == "feature" && d.contains("result") && d["result"].contains("bodies"))
-          for (const auto& b : d["result"]["bodies"])
-            if (b.contains("name") && b["name"].is_string()) history_names->insert(b["name"].get<std::string>());
+        if (e.op->type == "feature" && d.contains("result"))
+          for (const char* list : {"bodies", "held"})  // held: a failing feature's bodies, which come back under their names
+            if (d["result"].contains(list))
+              for (const auto& b : d["result"][list])
+                if (b.contains("name") && b["name"].is_string()) history_names->insert(b["name"].get<std::string>());
       }
     }
     std::set<std::string> used = history_names ? *history_names : std::set<std::string>();
     for (const auto& [id, n] : scene.nodes) used.insert(n.name);
     for (const auto& b : pending) used.insert(b.value("name", ""));
+    if (free && !used.count(whole)) return whole;
     for (int i = from + 1;; ++i) {
       std::string name = base + " " + std::to_string(i);
       if (!used.count(name)) return name;
@@ -682,13 +840,47 @@ struct Walk {
       for (const auto& r : out.removed) refuse(r, "consumed: keep it as a tool, or embed the file first");
   }
 
+  // A step that failed keeps who the bodies it made were (`held`: id, name, component, colour; no shape), from its last
+  // result that made them: when it works again (the profile picked again after a sketch change broke it) they come back as
+  // the same bodies, so a rename, a colour, a hide and later features' references to them still hold. A new body id each
+  // time lost them all.
+  static json held_bodies(const json& stored) {
+    json held = json::array();
+    for (const auto& b : stored.value("bodies", json::array()))
+      if (b.value("new", false) && b.contains("id")) {
+        json h = {{"id", b["id"]}, {"new", true}};
+        for (const char* k : {"name", "parent", "color"})
+          if (b.contains(k)) h[k] = b[k];
+        held.push_back(std::move(h));
+      }
+    if (held.empty() && stored.contains("held") && stored["held"].is_array()) held = stored["held"];
+    return held;
+  }
+
   json materialize(const Ctx& ctx, const Out& out, const json& previous, const std::string& op_id, const std::string& feature_name,
-                   const std::string& component) {
+                   const std::string& component, const json& name_map = json()) {
+    // A mirror's name_map: its copies take their source's name with the words swapped ("Bracket R" -> "Bracket L", numbered
+    // only when that name is taken), and go into the source's sibling component whose name swaps so ("Right side" ->
+    // "Left side") when there is exactly one.
+    const auto swaps = name_pairs(name_map);
+    auto mapped_parent = [&](const Node& source) -> std::string {
+      const Node* in = source.parent.empty() ? nullptr : ctx.scene.node(source.parent);
+      if (!in || swaps.empty()) return source.parent;
+      const std::string want = swap_words(in->name, swaps);
+      if (want == in->name) return source.parent;
+      std::string found;
+      int count = 0;
+      for (const auto& [id, n] : ctx.scene.nodes)
+        if (n.kind == Node::Kind::Component && n.parent == in->parent && n.name == want) found = id, ++count;
+      return count == 1 ? found : source.parent;
+    };
     json result = json::object();
     json bodies = json::array();
     std::vector<json> prev_new;
     for (const auto& b : previous.value("bodies", json::array()))
       if (b.value("new", false)) prev_new.push_back(b);
+    if (prev_new.empty())  // back from a failure: the bodies it made before it (held_bodies)
+      for (const auto& b : previous.value("held", json::array())) prev_new.push_back(b);
     size_t next_new = 0, made = 0, made_count = 0;
     for (const auto& b : out.bodies) made_count += b.node.empty() && b.source.empty();
     for (const auto& b : out.bodies) {
@@ -703,6 +895,8 @@ struct Walk {
         ++next_new;
         entry["id"] = prev ? (*prev)["id"] : json(new_uuid());
         if (prev && prev->contains("name")) entry["name"] = (*prev)["name"];
+        else if (const Node* s = b.source.empty() || swaps.empty() ? nullptr : ctx.scene.node(b.source); s && swap_words(s->name, swaps) != s->name)
+          entry["name"] = numbered_copy(ctx.scene, bodies, swap_words(s->name, swaps), true);
         else if (!b.source.empty()) entry["name"] = copy_name(ctx.scene, bodies, b.source);
         else if (!feature_name.empty()) entry["name"] = numbered_name(feature_name, made + 1, made_count);
         else entry["name"] = next_body_name(ctx.scene, bodies, "Body");
@@ -712,7 +906,7 @@ struct Walk {
             if (prev->contains(k)) entry[k] = (*prev)[k];
           if (!prev->contains("parent") && b.source.empty() && !component.empty()) entry["parent"] = component;  // back in it
         } else if (const Node* s = b.source.empty() ? nullptr : ctx.scene.node(b.source)) {
-          if (!s->parent.empty()) entry["parent"] = s->parent;
+          if (const std::string parent = mapped_parent(*s); !parent.empty()) entry["parent"] = parent;
           if (s->has_color) entry["color"] = s->color;
         } else if (b.source.empty() && !component.empty()) {
           entry["parent"] = component;
@@ -723,15 +917,47 @@ struct Walk {
         else entry.erase("parent");
         entry["new"] = true;
       }
+      const bool points = cloud::is_cloud(b.shape);
+      const bool mesh = !points && is_mesh_shape(b.shape);
       TopoDS_Shape local = b.shape;
-      if (to_local.Form() != gp_Identity) local = BRepBuilderAPI_Transform(b.shape, to_local, Standard_True).Shape();
-      // Locations are baked in so the entry is the same text whichever way the body was moved about.
-      if (!local.Location().IsIdentity()) {
-        const gp_Trsf where = local.Location().Transformation();
-        local = BRepBuilderAPI_Transform(local.Located(TopLoc_Location()), where, Standard_True).Shape();
+      std::string brep, key;
+      if (points) {
+        // A point cloud keeps its points in its own frame (far scans stay exact in floats): a new one takes its placement as
+        // the entry's transform, a changed one is handed back in its node's frame (cloud_features.cpp).
+        const gp_Trsf total = to_local.Multiplied(b.shape.Location().Transformation());
+        local = b.shape.Located(TopLoc_Location());
+        const Mat4 m = mat_from_trsf(total);
+        if (!m.is_identity(1e-9)) {
+          if (b.node.empty()) entry["transform"] = m.to_json();
+          else {
+            cloud::Points p = cloud::from_shape(local);
+            p.transform(m);
+            local = cloud::to_shape(p);
+          }
+        }
+        brep = cloud::to_brep(local);
+        key = sha256_hex(brep);
+        entry["representation"] = "points";
+      } else if (mesh) {
+        // A mesh: its triangles are the geometry, mapped into the entry's frame by hand (BRepBuilderAPI_Transform copies a
+        // face without a surface badly) and stored with the triangulation, as import stores one.
+        if (to_local.Form() != gp_Identity || !b.shape.Location().IsIdentity()) {
+          meshops::Mesh m = meshops::from_shape(b.shape);
+          if (to_local.Form() != gp_Identity) meshops::transform(m, gp_GTrsf(to_local));
+          local = meshops::to_shape(m);
+        }
+        brep = meshops::to_brep(local);
+        key = sha256_hex(brep);
+        entry["representation"] = "mesh";
+      } else {
+        if (to_local.Form() != gp_Identity) local = BRepBuilderAPI_Transform(b.shape, to_local, Standard_True).Shape();
+        // Locations are baked in so the entry is the same text whichever way the body was moved about.
+        if (!local.Location().IsIdentity()) {
+          const gp_Trsf where = local.Location().Transformation();
+          local = BRepBuilderAPI_Transform(local.Located(TopLoc_Location()), where, Standard_True).Shape();
+        }
+        key = body_key_for(local, &brep);
       }
-      std::string brep;
-      std::string key = body_key_for(local, &brep);
       // What later features of this walk (and the shape cache) get is the body as read back from its entry, the same
       // shape every later regeneration and a reopened file start from; the kernel's in-memory result made the first
       // computation of a feature differ from its recomputations (new keys for unchanged bodies).
@@ -739,7 +965,7 @@ struct Walk {
       std::string was;
       for (const auto& p : previous.value("bodies", json::array()))
         if (p.value("id", "") == entry["id"].get<std::string>()) was = p.value("key", "");
-      if (!was.empty() && was != key && doc.has_body(was)) {
+      if (!points && !mesh && !was.empty() && was != key && doc.has_body(was)) {
         const TopoDS_Shape old = body_shape(doc, was);
         if (same_geometry(local, old)) {
           key = was;
@@ -748,11 +974,13 @@ struct Walk {
       }
       entry["key"] = key;
       if (stored.IsNull() && !doc.has_body(key) && !fresh.count(key)) {
-        stored = shape_from_brep(brep);
+        stored = points ? local : shape_from_brep(brep);  // a mesh too: the text keeps 15 digits, so later features see what a reopened file has
         NewBody nb;
         nb.key = key;
         nb.brep = std::move(brep);
         nb.meta = {{"name", entry.value("name", std::string("Body"))}, {"units", "mm"}, {"source", "design"}};
+        if (points) nb.meta.update(cloud::meta_of_shape(local));
+        if (mesh) nb.meta["representation"] = "mesh";
         nb.shape = std::make_shared<TopoDS_Shape>(stored);
         plan.bodies.push_back(std::move(nb));
       }
@@ -815,7 +1043,7 @@ struct Walk {
     const json& geometry = data.at("geometry");
     const json& plane = data.at("plane");
     Sketch sk = Sketch::from_json(geometry);
-    std::string s = "sketch|" + geometry.dump() + "|" + plane.dump() + "|";
+    std::string s = "sketch|" + fingerprint_text(geometry) + "|" + plane.dump() + "|";
     std::string error;
     const json stored = data.value("result", json::object());
     try {
@@ -829,7 +1057,7 @@ struct Walk {
           return last_projection(stored.contains("geometry") ? stored["geometry"] : geometry, ref, mode, e.what());
         }
       });
-      s+=sk.to_json().dump();
+      s+=fingerprint_text(sk.to_json());
       evaluate_patterns(sk,ctx.params);
       s += sk.patterns.dump();
       evaluate_dimensions(sk, ctx.params);
@@ -886,6 +1114,10 @@ struct Walk {
   }
 
   Plan run(bool strict) {
+    const bool refuse = strict && !DeferErrors::active();  // a failing new op or a broken parameter throws
+    for (auto& op : new_ops)
+      if (!op.contains("id")) op["id"] = new_uuid();
+    settle_dimension_numbers(doc, new_ops);  // every dimension that reaches the document has a number of its own
     std::vector<Op> temp;
     temp.reserve(new_ops.size());
     for (size_t i = 0; i < new_ops.size(); ++i) {
@@ -909,47 +1141,19 @@ struct Walk {
     std::vector<ParamDef> defs;
     for (const auto& e : ops)
       if (e.op->type == "param") defs.push_back({e.op->id, e.data().value("name", ""), e.data().value("expr", ""), e.data().value("comment", "")});
-    const ParamTable params(defs);
-    if (strict) check_params(params, ops);
+    ParamTable params(defs);
+    if (refuse) check_param_names(ops);
+    // Sketch dimensions the walk's expressions name (feature values, parameters, other sketches' dimensions): each refuses
+    // its name, saying why, until the walk has computed its sketch, which then defines its value (define_dimensions).
+    std::set<int> referenced;
+    for (const auto& e : ops) expression_numbers(e.op->type, e.data(), referenced);
+    std::vector<ParamDef> dimension_defs;  // what the walk defined, for the parameter check of the stored document
+    if (!referenced.empty()) refuse_dimensions(params, ops, referenced);
     // What is locked now stays as it is (TODO 11 UI-37); the replay to compare with only when something is locked.
     std::optional<Scene> locked_before;
     if (strict && has_locks(doc)) locked_before = resolve(doc);
 
     json errors = json::array();
-    // Parameters this change stops from evaluating (a check such as sqrt(margin / 1 mm) on a negative margin),
-    // each with its expression and reason (gap log #12: a live edit was refused as "unresolved operations" only).
-    // Refused when strict, like a failing feature.
-    if (touches_params()) {
-      std::vector<const Op*> stored;
-      for (const auto& o : doc.ops) stored.push_back(&o);
-      std::vector<ParamDef> before_defs;
-      for (const auto& e : effective_ops(stored))
-        if (e.op->type == "param") before_defs.push_back({e.op->id, e.data().value("name", ""), e.data().value("expr", ""), ""});
-      const ParamTable before(before_defs);
-      std::string broken;
-      for (const auto& d : defs) {
-        std::string now;
-        try {
-          params.value_of(d.name);
-        } catch (const std::exception& ex) {
-          now = ex.what();
-          if (now.rfind(d.name + ":", 0) != 0) now = d.name + ": " + now;
-        }
-        if (now.empty()) continue;
-        bool was_fine = false;
-        try {
-          if (before.find(d.name)) {
-            before.value_of(d.name);
-            was_fine = true;
-          }
-        } catch (const std::exception&) {
-        }
-        if (!was_fine && before.find(d.name)) continue;  // already failing: not this change
-        errors.push_back({{"op", d.id}, {"name", d.name}, {"expr", d.expr}, {"error", now}});
-        broken += (broken.empty() ? "" : "; ") + now;
-      }
-      if (strict && !broken.empty()) throw Error("the change makes a parameter fail: " + broken);
-    }
     SceneBuilder builder(doc);
     for (const auto& e : ops) {
       if (cancel && cancel()) throw Error("cancelled");
@@ -1011,7 +1215,10 @@ struct Walk {
           return named.empty() ? f : sha256_hex(f + "|component:" + (gone ? "gone" : named)).substr(0, 24);
         };
         std::string fp = fingerprint();
-        if (!force && stored.value("in", "") == fp) {
+        // Not a result kept from a failure whose error a suppression took away (held, no error, no bodies): turned back on
+        // unchanged, it is computed again and says why it fails instead of passing for one that made nothing.
+        const bool failedQuietly = stored.contains("held") && !stored.contains("error") && !stored.contains("bodies");
+        if (!force && stored.value("in", "") == fp && !failedQuietly) {
           result = stored;
           note_fresh(result);
         } else {
@@ -1019,6 +1226,17 @@ struct Walk {
             Ctx made_in = ctx;
             made_in.component = component;
             made_in.name = data.value("name", "");
+            // Fitted references keep what they fitted to (a new op, or the edit making the change), so a replay or an
+            // unrelated regeneration never fits a scan again (fit_refs.cpp).
+            if (json* patch = patchable_inputs(id)) {
+              const json before = inputs;
+              if (complete_feature_fits(made_in, kind, inputs)) {
+                for (auto& [k, v] : inputs.items())
+                  if (!before.contains(k) || before[k] != v) (*patch)[k] = v;
+                data["inputs"] = inputs;
+                fp = fingerprint();
+              }
+            }
             Out out = compute_feature(made_in, kind, inputs);
             check_read_only(ctx, kind, out);
             for (auto& [k, v] : notes.items()) out.extra[k] = v;
@@ -1044,13 +1262,15 @@ struct Walk {
                 fp = fingerprint();
               }
             }
-            result = materialize(ctx, out, stored, id, data.value("name", ""), component);
+            result = materialize(ctx, out, stored, id, data.value("name", ""), component, kind == "mirror" ? inputs.value("name_map", json()) : json());
           } catch (const Standard_Failure&) {  // worded per kind: the kernel's own text helps nobody (mcp-eval 2026-10-06)
             result = {{"error", kernel_failure_text(kind, data.value("name", ""))}};
           } catch (const std::exception& ex) {
             if (std::string(ex.what()) == "cancelled") throw;
             result = {{"error", ex.what()}};
           }
+          if (result.contains("error"))
+            if (json held = held_bodies(stored); !held.empty()) result["held"] = std::move(held);
           // Recomputed only because something upstream changed, but it needs a linked file that is not loaded: what it last
           // made stays, under its old fingerprint, so it is computed again once the file is back (no error saved meanwhile).
           if (result.contains("error") && stored.contains("in") && !is_new(id) && !edited(id) && unloaded_inputs(builder.scene(), kind, inputs)) result = stored;
@@ -1070,10 +1290,47 @@ struct Walk {
         regenerated.push_back(id);
       }
       data["result"] = result;
+      if (type == "sketch" && !referenced.empty()) define_dimensions(params, id, data, referenced, dimension_defs);
       try {
         builder.apply(id, type, data);
       } catch (const std::exception&) {
       }
+    }
+    if (refuse) check_params(params, ops);
+    // Parameters this change stops from evaluating (a check such as sqrt(margin / 1 mm) on a negative margin),
+    // each with its expression and reason (a live edit used to be refused as "unresolved operations" only).
+    // Refused when strict, like a failing feature.
+    if (touches_params()) {
+      std::vector<const Op*> stored;
+      for (const auto& o : doc.ops) stored.push_back(&o);
+      std::vector<ParamDef> before_defs;
+      for (const auto& e : effective_ops(stored))
+        if (e.op->type == "param") before_defs.push_back({e.op->id, e.data().value("name", ""), e.data().value("expr", ""), ""});
+      ParamTable before(before_defs);
+      for (const auto& d : dimension_defs) before.define(d);  // the dimensions as this walk found them
+      std::string broken;
+      for (const auto& d : defs) {
+        std::string now;
+        try {
+          params.value_of(d.name);
+        } catch (const std::exception& ex) {
+          now = ex.what();
+          if (now.rfind(d.name + ":", 0) != 0) now = d.name + ": " + now;
+        }
+        if (now.empty()) continue;
+        bool was_fine = false;
+        try {
+          if (before.find(d.name)) {
+            before.value_of(d.name);
+            was_fine = true;
+          }
+        } catch (const std::exception&) {
+        }
+        if (!was_fine && before.find(d.name)) continue;  // already failing: not this change
+        errors.push_back({{"op", d.id}, {"name", d.name}, {"expr", d.expr}, {"error", now}});
+        broken += (broken.empty() ? "" : "; ") + now;
+      }
+      if (refuse && !broken.empty()) throw Error("the change makes a parameter fail: " + broken);
     }
 
     if (strict) {
@@ -1084,8 +1341,9 @@ struct Walk {
         direct.insert(op["id"].get<std::string>());
         if (op.value("op", "") == "edit") direct.insert(op.value("target", ""));
       }
-      for (const auto& err : errors)
-        if (direct.count(err["op"].get<std::string>())) throw Error(err["error"].get<std::string>());
+      if (refuse)
+        for (const auto& err : errors)
+          if (direct.count(err["op"].get<std::string>())) throw Error(err["error"].get<std::string>());
       if (locked_before)
         if (const auto why = locked_change(*locked_before, builder.scene())) throw *why;
     }
@@ -1113,12 +1371,17 @@ struct Walk {
     return false;
   }
 
-  void check_params(const ParamTable& params, const std::vector<EffectiveOp>& ops) const {
+  std::set<std::string> touched_params() const {
     std::set<std::string> touched;
     for (const auto& op : new_ops) {
       if (op.value("op", "") == "param") touched.insert(op["id"].get<std::string>());
       if (op.value("op", "") == "edit") touched.insert(op.value("target", ""));
     }
+    return touched;
+  }
+
+  void check_param_names(const std::vector<EffectiveOp>& ops) const {
+    const std::set<std::string> touched = touched_params();
     std::map<std::string, int> names;
     for (const auto& e : ops)
       if (e.op->type == "param") names[e.data().value("name", "")]++;
@@ -1126,13 +1389,74 @@ struct Walk {
       if (e.op->type != "param" || !touched.count(e.op->id)) continue;
       const std::string name = e.data().value("name", "");
       if (!valid_param_name(name)) throw Error("\"" + name + "\" is not a valid parameter name (letters, digits and _, not a unit or function name)");
+      if (dimension_number(name)) throw Error("\"" + name + "\" is a sketch dimension's name (d and a number): choose another parameter name");
       if (names[name] > 1) throw Error("a parameter called \"" + name + "\" already exists");
-      params.value_of(name);  // throws with the reason
     }
+  }
+
+  // After the walk: a parameter may name a sketch dimension, whose value only the walk gives.
+  void check_params(const ParamTable& params, const std::vector<EffectiveOp>& ops) const {
+    const std::set<std::string> touched = touched_params();
+    for (const auto& e : ops)
+      if (e.op->type == "param" && touched.count(e.op->id)) params.value_of(e.data().value("name", ""));  // throws with the reason
+  }
+
+  // Each dimension `referenced` names refuses its name until its sketch is computed: a later one says so, a deleted one
+  // says which sketch it was in. A parameter of that name keeps it.
+  void refuse_dimensions(ParamTable& params, const std::vector<EffectiveOp>& ops, const std::set<int>& referenced) const {
+    auto own = [&](int num) {
+      const ParamDef* d = params.find(dimension_name(num));
+      return d && d->id.rfind("dim:", 0) != 0;
+    };
+    std::set<int> live;
+    std::set<std::string> sketches;
+    for (const auto& e : ops) {
+      if (e.op->type != "sketch") continue;
+      sketches.insert(e.op->id);
+      const std::string name = e.data().value("name", "");
+      each_numbered_dimension(solved_geometry(e.data()), [&](int num, const json&) {
+        if (!referenced.count(num) || own(num)) return;
+        live.insert(num);
+        params.define(refused_dimension_def(num, e.op->id, dimension_name(num) + " is a dimension of \"" + name + "\", which comes later in the timeline"));
+      });
+    }
+    std::set<int> gone;
+    for (const int num : referenced)
+      if (!live.count(num) && !own(num)) gone.insert(num);
+    for (const auto& [num, sketch] : dimension_owners(doc, gone)) {
+      std::string name;
+      for (const auto& e : ops)
+        if (e.op->id == sketch) name = e.data().value("name", "");
+      if (name.empty())
+        if (const Op* op = doc.find_op(sketch)) name = op->data.value("name", "");
+      params.define(refused_dimension_def(num, sketch, dimension_name(num) + " was deleted " + (sketches.count(sketch) ? "from" : "with") + " \"" + name + "\""));
+    }
+  }
+
+  // A sketch just computed: its dimensions that `referenced` names are values from here on (refused while it fails).
+  void define_dimensions(ParamTable& params, const std::string& id, const json& data, const std::set<int>& referenced, std::vector<ParamDef>& defined) const {
+    const json& result = data.value("result", json::object());
+    const std::string error = result.is_object() && result.contains("error") && result["error"].is_string() ? result["error"].get<std::string>() : "";
+    const std::string name = data.value("name", "");
+    each_numbered_dimension(solved_geometry(data), [&](int num, const json& rec) {
+      if (!referenced.count(num)) return;
+      if (const ParamDef* d = params.find(dimension_name(num)); d && d->id.rfind("dim:", 0) != 0) return;  // a parameter's name
+      ParamDef def = error.empty() ? dimension_def(rec, id)
+                                   : refused_dimension_def(num, id, dimension_name(num) + " cannot be used: its sketch \"" + name + "\" fails (" + error + ")");
+      params.define(def);
+      defined.push_back(std::move(def));
+    });
   }
 };
 
 }  // namespace
+
+namespace {
+thread_local int deferring = 0;
+}
+DeferErrors::DeferErrors() { ++deferring; }
+DeferErrors::~DeferErrors() { --deferring; }
+bool DeferErrors::active() { return deferring > 0; }
 
 bool same_shapes(const TopoDS_Shape& a, const TopoDS_Shape& b) { return same_geometry(a, b); }
 
@@ -1317,12 +1641,21 @@ json map_expressions(const std::string& type, const json& data, const std::funct
     const json original = solved_geometry(data);
     json geometry = original;
     bool changed = false;
-    if (geometry.contains("constraints"))
-      for (auto& c : geometry["constraints"])
-        if (c.contains("expr") && c["expr"].is_string()) {
-          const std::string e = c["expr"].get<std::string>();
-          if (fn(e) != e) { c["expr"] = fn(e); changed = true; }
-        }
+    auto text = [&](json& value) {
+      if (!value.is_string()) return;
+      const std::string e = value.get<std::string>();
+      if (fn(e) != e) { value = fn(e); changed = true; }
+    };
+    // Dimensions (the offset relationship's among the joins kept apart for older builds) and equation curves' x, y, t0, t1.
+    for (const char* key : {"constraints", "more_constraints"})
+      if (geometry.contains(key) && geometry[key].is_array())
+        for (auto& c : geometry[key])
+          if (c.contains("expr")) text(c["expr"]);
+    if (geometry.contains("entities") && geometry["entities"].is_array())
+      for (auto& e : geometry["entities"])
+        if (e.contains("equation") && e["equation"].is_object())
+          for (const char* key : {"x", "y", "t0", "t1"})
+            if (e["equation"].contains(key)) text(e["equation"][key]);
     if(geometry.contains("patterns"))for(auto& pattern:geometry["patterns"])for(auto& value:pattern["inputs"])
       if(value.is_string()){const std::string e=value.get<std::string>();if(fn(e)!=e){value=fn(e);changed=true;}}
     if (changed) set["geometry_delta"] = sketch_delta(original,geometry);
@@ -1365,9 +1698,7 @@ Frame resolve_plane(const Document& doc, const Scene& scene, const json& plane) 
 json align_sketch_plane(const Document& doc, const Scene& scene, const std::string& id, const json& inputs, Frame* world) {
   const SketchItem* sk = scene.sketch(id);
   if (!sk) throw Error("pick the sketch to align");
-  std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  const ParamTable params(defs);
+  const ParamTable params = scene_parameters(scene, {}, "mm");
   const std::map<std::string, TopoDS_Shape> fresh;
   const Ctx ctx{doc, params, scene, fresh, {}};
   const Frame now = sk->frame.transformed(mat_from_trsf(align_motion(ctx, inputs, false)));
@@ -1452,6 +1783,7 @@ json hint_refs(const Document& doc, const Scene& scene, json inputs) {
     if (j.is_array()) {
       for (auto& v : j) walk(v);
     } else if (j.is_object()) {
+      if (j.contains("fit")) return;  // a fitted reference: its points are kept as given (fit_refs.cpp digests them)
       if (j.contains("body") && j.contains("kind") && j["kind"].is_string() && !j.contains("hint") && !j.contains("select")) {
         try {
           const Ref r = Ref::from_json(j);

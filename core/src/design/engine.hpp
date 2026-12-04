@@ -7,6 +7,7 @@
 #include <gp_Vec.hxx>
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,10 @@ struct Ctx {
   void check_cancel() const;
   TopoDS_Shape key_shape(const std::string& key) const;
   TopoDS_Shape node_shape(const std::string& node) const;  // body node, world coordinates
+  // Mesh bodies (STL, OBJ, 3MF, PLY), which node_shape refuses: whether a body is one, and its shape in world coordinates
+  // (a mesh's or a solid's; point clouds refused) for the features that take meshes (mesh_features.cpp).
+  bool is_mesh(const std::string& node) const;
+  TopoDS_Shape any_shape(const std::string& node) const;
   gp_Trsf node_trsf(const std::string& node) const;        // node -> world (identity for "")
   ResolvedRef resolve(const json& ref) const;               // body / face / edge / vertex reference, hint-aware
   std::vector<ResolvedRef> resolve_all(const json& refs) const;  // a rule selector ({.., "select"}) gives every match
@@ -79,7 +84,7 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& inputs)
 
 // Align (features.cpp): the world motion taking the inputs' From point, line or plane onto their To one (motion, flip, offset,
 // angle as the align feature has them). `facing`: two planes put together face each other (bodies), else lie flush (sketches).
-gp_Trsf align_motion(const Ctx& ctx, const json& inputs, bool facing);
+gp_Trsf align_motion(const Ctx& ctx, const json& inputs, bool facing, json* report = nullptr);  // report: point pairs' residuals
 
 // Whether a reference names a linked part (or a component of them) that is not loaded (its file missing, not trusted yet):
 // nothing is known of it, so a sketch keeps its projection as last computed instead of saving an error (compute_sketch).
@@ -91,5 +96,14 @@ Frame plane_through(const gp_Pnt& origin, const gp_Vec& normal, const gp_Vec* x 
 
 // Geometric fingerprint of a sub-shape in world coordinates (centre + size + the body's entity counts).
 json ref_hint(const TopoDS_Shape& body_world, const TopoDS_Shape& sub);
+
+// Fitted references (fit_refs.cpp): {"fit": {...}, "result": {...}} as a plane or an axis, in world coordinates; the stored
+// result while it is current, else fitted now. mesh_point: a vertex reference on a mesh body (its node), else nullopt.
+Frame fitted_plane(const Ctx& ctx, const json& in);
+gp_Ax1 fitted_axis(const Ctx& ctx, const json& in);
+std::optional<gp_Pnt> mesh_point(const Ctx& ctx, const json& ref);
+// Every fitted reference inside v given a current result (fitted where it has none or a stale one): true when one changed.
+bool complete_fits(const Ctx& ctx, json& v, bool want_axis);
+bool complete_feature_fits(const Ctx& ctx, const std::string& kind, json& inputs);
 
 }  // namespace opad::design

@@ -50,6 +50,7 @@ QAction* AreaServices::action(const QString& id) const { return m_window->action
 QAction* AreaServices::addCommand(const CommandInfo& info, std::function<void()> fn) { return m_window->addCommand(info, std::move(fn)); }
 const CommandRegistry& AreaServices::commands() const { return m_window->m_commands; }
 void AreaServices::updateCommands() { m_window->updateCommands(); }
+void AreaServices::updateUndo() { m_window->updateUndoActions(); }
 
 QAction* AreaServices::addAction(const QString& id, const QString& text, const QString& icon, const QKeySequence& shortcut, std::function<void()> fn,
                                  bool checkable) {
@@ -128,11 +129,16 @@ QString AreaServices::ribbonTab() const { return m_window->m_ribbon->currentTabI
 bool AreaServices::setRibbonTab(const QString& id) { return m_window->m_ribbon->setCurrentTabId(id); }
 bool AreaServices::setContextualTab(const QString& id, bool shown) { return m_window->setContextualTab(id, shown); }
 void AreaServices::addTabRowWidget(QWidget* widget) { m_window->m_ribbon->addTabRowWidget(widget); }
-void AreaServices::setCentralPage(QWidget* page) {
+void AreaServices::setCentralPage(QWidget* page, bool browser) {
   if (page && m_window->m_stack->indexOf(page) < 0) m_window->m_stack->addWidget(page);
   m_window->m_centralPage = page;
+  m_window->m_centralBrowser = !page || browser;
   m_window->showCentral();
 }
 QWidget* AreaServices::centralPage() const { return m_window->m_centralPage; }
 void AreaServices::addStatusChip(QWidget* chip) { m_window->m_statusRow->addChip(chip); }
+void AreaServices::publishSelection(bool on) {
+  if (on) m_window->scheduleSelectionSync();
+  else m_window->unpublishSelection();
+}
 PathChip* AreaServices::pathChip() const { return m_window->m_statusPath; }

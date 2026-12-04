@@ -1,4 +1,5 @@
 #include "DesignPanels.hpp"
+#include "opad/design/dimensions.hpp"
 
 #include <QColorDialog>
 #include <QCompleter>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <set>
 
+#include "FitPick.hpp"
 #include "HelpClip.hpp"
 #include "I18n.hpp"
 #include "Icons.hpp"
@@ -28,12 +30,13 @@ namespace {
 
 opad::design::ParamTable paramTable(const opad::Scene& scene) {
   std::vector<opad::design::ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+  defs = opad::design::scene_parameters(scene).defs();
   return opad::design::ParamTable(defs,scene.units);
 }
 
 // "three_points" -> "Three points": choice keys are identifiers in the op, words in the UI.
 QString choiceLabel(const std::string& key) {
+  if (key == "sequence") return i18n::t("3-2-1 steps");  // Align's primary, secondary and tertiary steps
   QString s = QString::fromStdString(key).replace('_', ' ');
   if (!s.isEmpty()) s[0] = s[0].toUpper();
   return i18n::t(s);
@@ -243,6 +246,11 @@ FeaturePanel::FeaturePanel(AppDocument* doc, QWidget* parent) : QWidget(parent),
     if (chosen.isValid()) setBodyColour(chosen);
   });
   connect(m_bodyColourReset, &QPushButton::clicked, this, [this] { setBodyColour(QColor()); });
+  m_resultNote = new QLabel(this);
+  m_resultNote->setObjectName("resultNote");
+  m_resultNote->setWordWrap(true);
+  m_resultNote->setVisible(false);
+  v->addWidget(m_resultNote);
   m_status = new QLabel(this);
   m_status->setObjectName("tertiary");
   m_status->setWordWrap(true);
@@ -277,6 +285,16 @@ void FeaturePanel::begin(const opad::design::FeatureSpec& spec, const opad::json
   m_notes.clear();
   m_suggested.clear();
   m_guideStep = m_guideCount = 0;
+  m_nextPlane.clear();
+  m_resultNote->clear();
+  m_resultNote->setVisible(false);
+  m_planeSteps.clear();  // deleted with the rows
+  m_pairList = nullptr;  // deleted with the rows
+  m_pairRows = nullptr;
+  m_pairSummary = nullptr;
+  m_pairShown.clear();
+  m_pairResiduals.clear();
+  m_pairDropped = -1;
   while (QLayoutItem* it = m_rows->takeAt(0)) {
     delete it->widget();
     delete it;
@@ -317,7 +335,8 @@ void FeaturePanel::begin(const opad::design::FeatureSpec& spec, const opad::json
     auto* h = new QHBoxLayout(w.row);
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(8);
-    auto* label = new QLabel(i18n::t(QString::fromStdString(in.label)), w.row);
+    // An edge input that takes faces too (fillet, chamfer) says so here; the spec's label stays "Edges" (git outlines print it).
+    auto* label = new QLabel(in.faces ? tr("Edges or faces") : i18n::t(QString::fromStdString(in.label)), w.row);
     label->setObjectName("secondary");
     label->setFixedWidth(118);
     label->setWordWrap(true);
@@ -362,6 +381,19 @@ void FeaturePanel::begin(const opad::design::FeatureSpec& spec, const opad::json
       label->setText(QString());
       h->addWidget(label);
       h->addWidget(w.check, 1);
+    } else if (in.type == "text" || in.type == "names") {
+      w.text = new QLineEdit(w.row);
+      QString shown;
+      if (value.is_string()) shown = QString::fromStdString(value.get<std::string>());
+      else if (value.is_object())  // an agent's {"R": "L"}: shown as the panel writes it
+        for (const auto& [from, to] : value.items())
+          shown += (shown.isEmpty() ? "" : ", ") + QString::fromStdString(from) + "=" + QString::fromStdString(to.is_string() ? to.get<std::string>() : to.dump());
+      w.text->setText(shown);
+      if (in.type == "names") w.text->setPlaceholderText(tr("e.g. R=L, Right=Left"));
+      connect(w.text, &QLineEdit::textEdited, this, &FeaturePanel::inputsChanged);
+      connect(w.text, &QLineEdit::returnPressed, this, &FeaturePanel::accepted);
+      h->addWidget(label);
+      h->addWidget(w.text, 1);
     } else if (isPick(in.type)) {
       w.pick = new PickBox(w.row);
       if (!m_values.contains(in.name) && !in.def.is_null()) m_values[in.name] = in.def;
@@ -387,10 +419,155 @@ void FeaturePanel::begin(const opad::design::FeatureSpec& spec, const opad::json
       continue;
     }
     m_rows->addWidget(w.row);
+    if (in.type == "plane" && stepsPlanes()) {  // which side this plane is, and that a click on the box chooses it
+      auto* step = new QLabel(this);
+      step->setObjectName("planeStep");
+      step->setWordWrap(true);
+      m_rows->addWidget(step);
+      m_planeSteps[key] = step;
+    }
+    if (in.type == "plane" || in.type == "axis") buildFitRow(key, w, in.type == "axis");
     m_widgets[key] = w;
+    if (!in.pairs_with.empty() && m_widgets.count(QString::fromStdString(in.pairs_with))) buildPairList();  // under the second of the two
   }
   refreshVisibility();
   activateNextPick();
+}
+
+// Under a plane or axis input: what its fit on a mesh came to, and what fits it again (on a worker, DesignController).
+void FeaturePanel::buildFitRow(const QString& key, Row& w, bool axis) {
+  w.fit = new QWidget(this);
+  w.fit->setObjectName("fitRow");
+  auto* v = new QVBoxLayout(w.fit);
+  v->setContentsMargins(126, 0, 0, 4);
+  v->setSpacing(4);
+  w.fitText = new QLabel(w.fit);
+  w.fitText->setObjectName("fitQuality");
+  w.fitText->setWordWrap(true);
+  v->addWidget(w.fitText);
+  auto* h = new QHBoxLayout;
+  h->setSpacing(6);
+  auto* tolLabel = new QLabel(tr("Tolerance"), w.fit);
+  tolLabel->setObjectName("secondary");
+  w.fitToleranceLabel = tolLabel;
+  w.fitTolerance = new QLineEdit(w.fit);
+  w.fitTolerance->setObjectName("fitTolerance");
+  w.fitTolerance->setToolTip(tr("How far a facet may lean and still belong to the region (from the flat's mean normal; neighbour to neighbour on a round face)"));
+  w.fitTolerance->setMaximumWidth(80);
+  h->addWidget(tolLabel);
+  h->addWidget(w.fitTolerance);
+  connect(w.fitTolerance, &QLineEdit::editingFinished, this, [this, key] {
+    const auto it = m_widgets.find(key);
+    if (it == m_widgets.end() || !it->second.fitTolerance->isModified()) return;
+    it->second.fitTolerance->setModified(false);
+    QString text = it->second.fitTolerance->text().trimmed();
+    bool number = false;
+    text.toDouble(&number);
+    if (number) text += " deg";
+    editFit(key, [text](opad::json& fit) { fit["tolerance"] = text.toStdString(); });
+  });
+  if (axis) {
+    w.fitKind = new QComboBox(w.fit);
+    w.fitKind->setObjectName("fitKind");
+    w.fitKind->addItem(tr("Automatic"), "auto");
+    w.fitKind->addItem(tr("Round face axis"), "cylinder");
+    w.fitKind->addItem(tr("Flat's normal"), "normal");
+    w.fitKind->addItem(tr("Wall direction"), "wall");
+    connect(w.fitKind, &QComboBox::activated, this, [this, key](int) {
+      const auto it = m_widgets.find(key);
+      if (it == m_widgets.end()) return;
+      const std::string of = it->second.fitKind->currentData().toString().toStdString();
+      editFit(key, [of](opad::json& fit) {
+        fit["of"] = of;
+        fit["tolerance"] = of == "cylinder" || of == "auto" ? "20 deg" : "10 deg";
+      });
+    });
+    h->addWidget(w.fitKind, 1);
+  }
+  h->addStretch();
+  v->addLayout(h);
+  // A scan stood on the axes (Align scan to axes): the other candidates, never one silent guess.
+  auto* scan = new QHBoxLayout;
+  w.fitBase = new QPushButton(tr("Next base"), w.fit);
+  w.fitBase->setObjectName("fitNextBase");
+  w.fitBase->setToolTip(tr("Stand it on the next flat found (or the next principal direction)"));
+  w.fitTurn = new QPushButton(tr("Next X"), w.fit);
+  w.fitTurn->setObjectName("fitNextTurn");
+  w.fitTurn->setToolTip(tr("Turn it to the next wall direction for X (a quarter turn on a boxy part)"));
+  w.fitCentre = new QCheckBox(tr("Box centre"), w.fit);
+  w.fitCentre->setObjectName("fitCentre");
+  w.fitCentre->setToolTip(tr("Put the middle of its box on the origin instead of the middle of its base"));
+  w.fitSquare = new QCheckBox(tr("Square to outline"), w.fit);
+  w.fitSquare->setObjectName("fitSquare");
+  w.fitSquare->setToolTip(tr("Lay the long side of the smallest rectangle round its outline (seen from above) along X; off: its walls along X"));
+  scan->addWidget(w.fitBase);
+  scan->addWidget(w.fitTurn);
+  scan->addWidget(w.fitCentre);
+  scan->addWidget(w.fitSquare);
+  scan->addStretch();
+  v->addLayout(scan);
+  connect(w.fitBase, &QPushButton::clicked, this, [this, key] {
+    editFit(key, [](opad::json& fit) {
+      fit["base"] = fit.value("base", 0) + 1;
+      fit["turn"] = 0;
+    });
+  });
+  connect(w.fitTurn, &QPushButton::clicked, this, [this, key] { editFit(key, [](opad::json& fit) { fit["turn"] = fit.value("turn", 0) + 1; }); });
+  connect(w.fitCentre, &QCheckBox::toggled, this, [this, key](bool on) { editFit(key, [on](opad::json& fit) { fit["origin"] = on ? "centre" : "base"; }); });
+  connect(w.fitSquare, &QCheckBox::toggled, this, [this, key](bool on) {
+    editFit(key, [on](opad::json& fit) {
+      fit["x"] = on ? "outline" : "walls";
+      fit["turn"] = 0;
+    });
+  });
+  w.fit->hide();
+  m_rows->addWidget(w.fit);
+}
+
+void FeaturePanel::refreshFitRow(const QString& key, Row& w, const opad::json& value) {
+  if (!w.fit) return;
+  const bool on = fitpick::isFit(value) && !w.row->isHidden();
+  w.fit->setVisible(on);
+  if (!on) return;
+  const opad::json& fit = value["fit"];
+  const std::string grade = fitpick::grade(value);
+  const Tokens& t = theme::current();
+  w.fitText->setText(fitpick::quality(value));
+  w.fitText->setStyleSheet(QString("color: %1;").arg(theme::css(grade == "poor" ? t.red : grade == "fair" ? t.warning : t.fg2)));
+  const std::string of = fit.value("of", std::string());
+  const bool scan = of == "scan_axes", region = fit.contains("seed");
+  for (QWidget* x : {static_cast<QWidget*>(w.fitBase), static_cast<QWidget*>(w.fitTurn), static_cast<QWidget*>(w.fitCentre), static_cast<QWidget*>(w.fitSquare)})
+    x->setVisible(scan);
+  w.fitTolerance->setVisible(region);
+  w.fitToleranceLabel->setVisible(region);
+  if (!w.fitTolerance->hasFocus()) {
+    const opad::json tol = fit.value("tolerance", opad::json());
+    w.fitTolerance->setText(tol.is_string() ? QString::fromStdString(tol.get<std::string>()) : tol.is_number() ? QString::number(tol.get<double>()) + " deg" : QString("10 deg"));
+  }
+  if (w.fitKind) {
+    w.fitKind->setVisible(region);
+    const QSignalBlocker quiet(w.fitKind);
+    w.fitKind->setCurrentIndex(std::max(0, w.fitKind->findData(QString::fromStdString(of.empty() ? "auto" : of))));
+  }
+  if (scan) {
+    const QSignalBlocker quiet(w.fitCentre), quietSquare(w.fitSquare);
+    const std::string origin = fit.value("origin", std::string("auto"));
+    const bool principal = fitpick::fitted(value) && value["result"].value("kind", value["result"].value("method", std::string())) == "pca";
+    w.fitCentre->setChecked(origin == "centre" || (origin == "auto" && principal));
+    w.fitSquare->setChecked(fit.value("x", std::string("outline")) == "outline");
+    const bool many = fitpick::fitted(value);
+    w.fitBase->setEnabled(many && value["result"].value("bases", 1) > 1);
+    w.fitTurn->setEnabled(many && value["result"].value("turns", 1) > 1);
+  }
+}
+
+void FeaturePanel::editFit(const QString& key, const std::function<void(opad::json&)>& change) {
+  const opad::json value = picks(key);
+  if (!fitpick::isFit(value)) return;
+  opad::json ref = {{"fit", value["fit"]}};  // no result: it fits again
+  change(ref["fit"]);
+  setPicks(key, ref);
+  emit fitEdited(key, ref);
 }
 
 void FeaturePanel::refreshVisibility() {
@@ -399,15 +576,7 @@ void FeaturePanel::refreshVisibility() {
   for (const auto& in : m_spec->inputs) {
     auto it = m_widgets.find(QString::fromStdString(in.name));
     if (it == m_widgets.end()) continue;
-    bool shown = true;
-    if (!in.show_if.empty()) {
-      const size_t eq = in.show_if.find('=');
-      const std::string key = in.show_if.substr(0, eq);
-      std::string have = now.contains(key) ? (now[key].is_string() ? now[key].get<std::string>() : now[key].dump()) : std::string();
-      shown = false;
-      for (const QString& v : QString::fromStdString(in.show_if.substr(eq + 1)).split('|'))
-        if (v.toStdString() == have) shown = true;
-    }
+    const bool shown = opad::design::input_active(in, now);
     it->second.row->setVisible(shown);
     if (!shown && m_active == it->first) activate(QString());
     if (it->second.pick) {
@@ -438,12 +607,28 @@ void FeaturePanel::refreshVisibility() {
         }
         else if (one.contains("feature")) what = tr("Construction");
         else if (one.contains("direction")) what = tr("Direction");
+        else if (fitpick::isFit(one)) what = fitpick::title(one);
         else what = in.type == "plane" || one.contains("face") ? tr("Face") : tr("Edge");  // an axis through a round face
       }
       if (!rule && in.type == "bodies" && (m_spec->kind == "move" || m_spec->kind == "align")) what = linkedMoveText(p, what);
       it->second.pick->set(n, what, m_active == it->first, in.optional || n >= std::max(1, in.min_count) || in.min_count == 0);
+      if (it->second.fit) refreshFitRow(it->first, it->second, p);
       const auto note = m_notes.find(it->first);
-      it->second.pick->setNote(note == m_notes.end() ? QString() : note->second);
+      QString shownNote = note == m_notes.end() ? QString() : note->second;
+      if (shownNote.isEmpty() && m_nextPlane == it->first && n == 0) shownNote = tr("Click to choose the plane");
+      it->second.pick->setNote(shownNote);
+      if (const auto step = m_planeSteps.find(it->first); step != m_planeSteps.end()) {
+        const bool from = in.name.find("from") != std::string::npos;  // from_plane, primary_from, secondary_from_plane
+        QString text;
+        if (n > 0 && !fitpick::isFit(p)) text = from ? tr("From: done. Click the box to choose another plane.") : tr("To: done. Click the box to choose another plane.");
+        else if (n > 0) text = from ? tr("From: done (fitted, its quality below).") : tr("To: done (fitted, its quality below).");
+        else if (m_active == it->first) text = from ? tr("From: choosing the plane of the bodies they are aligned by.") : tr("To: choosing the plane they go onto.");
+        else text = from ? tr("From: the face or plane of the bodies they are aligned by. Click the box to choose it.")
+                         : tr("To: the face or plane they go onto. Click the box to choose it.");
+        step->second->setText(text);
+        step->second->setStyleSheet(QString("padding-left: 126px; color: %1;").arg(theme::css(m_nextPlane == it->first || m_active == it->first ? theme::current().sel : theme::current().fg3)));
+        step->second->setVisible(shown);
+      }
     }
   }
   // The guide's steps: the shown picks the feature needs, in order, then its values; it waits at the first one missing.
@@ -457,6 +642,7 @@ void FeaturePanel::refreshVisibility() {
   }
   if (m_guideCount > 0) m_guide->setWaiting(m_guideStep, m_guideCount);  // a primitive being placed: its stage
   else m_guide->setWaiting(waiting < 0 ? needed : waiting, needed + 1);
+  refreshPairList();
   refreshNewBody();
 }
 
@@ -535,6 +721,7 @@ opad::json FeaturePanel::inputs() const {
     if (w.expr) out[in.name] = w.expr->text().toStdString();
     else if (w.combo) out[in.name] = w.combo->currentData().toString().toStdString();
     else if (w.check) out[in.name] = w.check->isChecked();
+    else if (w.text) out[in.name] = w.text->text().trimmed().toStdString();
   }
   return out;
 }
@@ -545,9 +732,9 @@ bool FeaturePanel::complete(QString* missing) const {
     auto it = m_widgets.find(QString::fromStdString(in.name));
     if (it == m_widgets.end() || it->second.row->isHidden()) continue;
     const Row& w = it->second;
-    const QString label = i18n::t(QString::fromStdString(in.label));
+    const QString label = in.faces ? tr("Edges or faces") : i18n::t(QString::fromStdString(in.label));
     if (w.expr && !w.expr->valid()) {
-      if (missing) *missing = tr("%1: check the expression").arg(label);
+      if (missing) *missing = w.expr->problem().isEmpty() ? tr("%1: check the expression").arg(label) : tr("%1: %2").arg(label, w.expr->problem());  // why, as its echo says
       return false;
     }
     if (w.pick) {
@@ -555,6 +742,10 @@ bool FeaturePanel::complete(QString* missing) const {
       const int n = p.is_array() ? static_cast<int>(p.size()) : p.is_null() ? 0 : 1;
       if (n < in.min_count || (singlePick(in.type) && !in.optional && n == 0)) {
         if (missing) *missing = tr("Pick: %1").arg(label);
+        return false;
+      }
+      if (fitpick::isFit(p) && !fitpick::fitted(p)) {  // the fit runs on a worker: the preview waits for it, not fits it again
+        if (missing) *missing = tr("%1: fitting…").arg(label);
         return false;
       }
     }
@@ -669,6 +860,16 @@ QString FeaturePanel::problem(const QString& input) const {
 
 QString FeaturePanel::statusText() const { return m_status->text(); }
 
+void FeaturePanel::setResultNote(const QString& text) {
+  if (m_resultNote->text() == text && m_resultNote->isVisible() == !text.isEmpty()) return;
+  m_resultNote->setText(text);
+  m_resultNote->setStyleSheet(QString("color: %1;").arg(theme::css(theme::current().fg2)));
+  m_resultNote->setVisible(!text.isEmpty());
+  emit contentResized();
+}
+
+QString FeaturePanel::resultNote() const { return m_resultNote->isVisible() ? m_resultNote->text() : QString(); }
+
 void FeaturePanel::setStatus(const QString& text, bool error) {
   const Tokens& t = theme::current();
   m_status->setText(text);
@@ -677,6 +878,7 @@ void FeaturePanel::setStatus(const QString& text, bool error) {
 
 void FeaturePanel::activate(const QString& name) {
   if (m_active == name) return;
+  if (!name.isEmpty()) m_nextPlane.clear();  // an input taken: no plane waits beside it
   m_active = name;
   refreshVisibility();
   emit activeInputChanged(m_active);
@@ -702,6 +904,10 @@ void FeaturePanel::focusRevealed(const std::set<QString>& before, const QString&
       const QString key = QString::fromStdString(in.name);
       const auto it = m_widgets.find(key);
       if (it == m_widgets.end() || !it->second.pick || it->second.row->isHidden() || before.count(key) || !needs(in)) continue;
+      if (in.type == "plane" && stepsPlanes()) {  // Align: shown as the next step, its box starts the picker
+        m_nextPlane = key;
+        return refreshVisibility();
+      }
       return activate(key);
     }
   if (m_active.isEmpty() && !wasActive.isEmpty()) activateNextPick();
@@ -736,8 +942,17 @@ void FeaturePanel::activateNextPick() {
     if (it == m_widgets.end() || !it->second.pick || it->second.row->isHidden()) continue;
     const opad::json p = picks(it->first);
     const int n = p.is_array() ? static_cast<int>(p.size()) : p.is_null() ? 0 : 1;
-    if (n < std::max(1, in.min_count) && !in.optional) return activate(it->first);
+    if (n < std::max(1, in.min_count) && !in.optional) {
+      // Align: a plane's turn is shown, not started (the picker opening on its own surprised); its box starts it.
+      if (in.type == "plane" && stepsPlanes()) {
+        m_nextPlane = it->first;
+        if (!m_active.isEmpty()) return activate(QString());
+        return refreshVisibility();
+      }
+      return activate(it->first);
+    }
   }
+  m_nextPlane.clear();
   // Nothing is missing: stay on (or go to) the first pick input so clicks still mean something. Not a plane that has
   // one already: that opens the plane picker, which a box on its default XY plane does not need at the start.
   if (!m_active.isEmpty()) return;
@@ -745,6 +960,11 @@ void FeaturePanel::activateNextPick() {
     auto it = m_widgets.find(QString::fromStdString(in.name));
     if (it != m_widgets.end() && it->second.pick && !it->second.row->isHidden() && in.type != "plane") return activate(it->first);
   }
+}
+
+QString FeaturePanel::planeStepText(const QString& input) const {
+  const auto it = m_planeSteps.find(input);
+  return it == m_planeSteps.end() ? QString() : it->second->text();
 }
 
 QSize FeaturePanel::preferredSize(int width) const {

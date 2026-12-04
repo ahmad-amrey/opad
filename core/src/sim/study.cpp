@@ -1,5 +1,6 @@
 #include "opad/sim/study.hpp"
 #include "opad/sim/cfd.hpp"
+#include "opad/sim/flow.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -262,6 +263,11 @@ StudyRun run_motion(const Document& doc, const Scene& scene, const json& st, con
   run.summary["completed"] = !stopped;
   run.summary["joints"] = joints;
   if (!tsum.empty()) run.summary["traces"] = tsum;
+  // How close the parts come along the way (MCP stress test #21): every frame, not only the poses one would pick by hand.
+  if (const json c = st.value("clearance", json(false)); !c.is_null() && c != false) {
+    if (!c.is_boolean() && !c.is_object()) throw Error("a motion study's clearance is true or {\"a\", \"b\", \"ignore\", \"clearance_mm\", \"contact_tolerance_mm\"}");
+    run.summary["clearance"] = path_clearance(doc, scene, run, c, progress);
+  }
   if (!run.warnings.empty()) run.summary["warnings"] = run.warnings;
   return run;
 }
@@ -272,9 +278,10 @@ StudyRun run_study(const Document& doc, const Scene& scene, const json& study, c
   if (kind == "motion") return run_motion(doc, scene, settings, progress);
   if (kind == "dynamic") return run_dynamic(doc, scene, settings, progress);
   if (kind == "sweep") return run_sweep(doc, scene, settings, progress);
+  if (kind == "flow") return run_flow(doc, scene, settings, progress);
   if (kind == "thermal" && settings.value("air", std::string()) == "cfd") return run_cfd(doc, scene, settings, progress);
   if (kind == "static" || kind == "modal" || kind == "thermal") return run_structural(doc, scene, kind, settings, progress);
-  throw Error("unknown study kind \"" + kind + "\" (motion, dynamic, static, modal, thermal, sweep)");
+  throw Error("unknown study kind \"" + kind + "\" (motion, dynamic, static, modal, thermal, flow, sweep)");
 }
 
 std::shared_ptr<const StudyRun> run_study_cached(const Document& doc, const Scene& scene, const json& study, const Progress& progress) {
@@ -312,7 +319,8 @@ json study_report(const StudyRun& run, const json& options) {
   }
   auto picked = [&](const Series& s) {
     if (want == true)
-      return s.group == "value" || s.group == "trace" || s.group == "motor" || s.group == "energy" || s.group == "reaction" || s.group == "temperature";
+      return s.group == "value" || s.group == "trace" || s.group == "motor" || s.group == "energy" || s.group == "reaction" || s.group == "temperature" || s.group == "clearance" ||
+             s.group == "pressure" || s.group == "velocity";
     for (const auto& w : want)
       if (w.is_string() && (w.get<std::string>() == s.name || w.get<std::string>() == s.group || w.get<std::string>() == s.id)) return true;
     return false;

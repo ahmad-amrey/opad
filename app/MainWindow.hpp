@@ -76,6 +76,7 @@ class MainWindow : public QMainWindow {
   SelectionContext selectionContext() const;
   // An area takes this built-in command for the selection, or for a timeline marker (AreaController::command).
   bool areaCommand(const QString& id, const std::string& op = {});
+  bool areaHistory(bool* canUndo = nullptr, bool* canRedo = nullptr) const;  // an area's mode keeps its own Undo/Redo (AreaController::history)
   template <class Hook>
   void forEachArea(Hook hook) {  // the hooks that run once the window is built
     if (m_areasReady)
@@ -153,6 +154,7 @@ class MainWindow : public QMainWindow {
   void showDocument(bool has);
   QString centralName(const QWidget* page) const;  // trace::traceFrames
   void showCentral();  // the start page, the viewport (also while loading) or an area's page; the browser floats over it
+  void syncBrowserShown();  // the browser shown: a document is open, Browser is ticked and the page shown takes it
   // title: the job's and the shade's ("Opening box.step"); done: the completion toast, %1 = the bodies loaded.
   void beginLoad(std::function<void()> after, const QString& title = QString(), const QString& done = QString());
   void setLoadPhase(const QString& phase, int pct, int overall = -1);  // overall < 0: from pct, in the display part
@@ -309,6 +311,7 @@ class MainWindow : public QMainWindow {
   QMenu* m_snappingMenu = nullptr;   // View > Snapping: the status bar's snapping switches (filled with them)
   QStackedWidget* m_stack = nullptr;
   QWidget* m_centralPage = nullptr;  // an area's page in the viewport's place (AreaServices::setCentralPage)
+  bool m_centralBrowser = true;      // ... with the browser floating over it
   bool m_loadShown = false;
   EmptyState* m_empty = nullptr;
   Viewport* m_viewport = nullptr;
@@ -416,7 +419,6 @@ class MainWindow : public QMainWindow {
   QStringList m_kicadOffered;
   int m_displayTotal = 0;
   Job* m_selFileJob = nullptr;      // selection.json writer
-  bool m_selPublishing = false;     // agent access is on: the selection is published (UI-06)
   Job* m_measureJob = nullptr;      // the guided tool's measurement; cancelled as soon as the picks move on
   Job* m_propsJob = nullptr;        // geometry for the properties panel
   Job* m_sectionJob = nullptr;      // the section plane from a picked face (UI-51: inspected on a worker)

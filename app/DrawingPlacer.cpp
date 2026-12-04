@@ -1,4 +1,5 @@
 #include "DrawingPlacer.hpp"
+#include "opad/design/dimensions.hpp"
 #include "BodyShape.hpp"
 #include "I18n.hpp"
 #include "SketchBackdrop.hpp"
@@ -275,7 +276,7 @@ void DrawingPlacer::escape() {
 std::optional<double> DrawingPlacer::length(const QString& text, QString* problem) const {
   try {
     std::vector<opad::design::ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene).defs();
     return opad::design::ParamTable(defs, units::current().length).length(text.toStdString());
   } catch (const std::exception& e) {
     if (problem) *problem = i18n::t(QString::fromUtf8(e.what()));

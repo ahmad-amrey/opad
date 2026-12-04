@@ -1,4 +1,5 @@
 #include "CurveSamples.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_edit.hpp"
 #include "opad/design/sketch_modify.hpp"
 #include "Highlight.hpp"
@@ -56,7 +57,10 @@ Quantity_Color occ(const QColor& c) { return Quantity_Color(c.redF(), c.greenF()
 struct SketchDrawing {
   struct Seg { opad::Vec3 a, b; QColor c; bool operator==(const Seg&) const = default; };
   struct Pt { opad::Vec3 p; QColor c; bool operator==(const Pt&) const = default; };
-  struct Txt { opad::Vec3 p; QString s; QColor c; bool left = false; bool operator==(const Txt&) const = default; };  // left: starts at p (labels beside the cursor)
+  // left: starts at p (labels beside the cursor); right: ends at p (a dimension's fx marker before its value). size: logical
+  // pixels. dx: that many logical pixels from p along the screen's right, held there at any zoom and turn (a marker beside
+  // a centred label whose width is in pixels).
+  struct Txt { opad::Vec3 p; QString s; QColor c; bool left = false; float size = 13; bool right = false; double dx = 0; bool operator==(const Txt&) const = default; };
   std::vector<Seg> solid, dashed, thin, marks;  // marks: snap markers and constraint pictograms (SnapMarkers.hpp), 1.5 px
   std::vector<Seg> locked;                      // the line a Shift lock holds the pointer to: thick dashed, 3 px
   std::vector<Seg> cursor, cursorHalo;          // the drawing cursor (grid snapping): 1 px on a 3 px halo, over everything
@@ -212,19 +216,28 @@ class SketchPrs : public AIS_InteractiveObject, public SketchDrawing {
     }
     // One group per colour: a text aspect has a single colour.
     std::map<QRgb, Handle(Graphic3d_Group)> groups;
+    auto textGroup = [&](const QColor& c) {
+      Handle(Graphic3d_Group) g = prs->NewGroup();
+      Handle(Graphic3d_AspectText3d) a = new Graphic3d_AspectText3d(occ(c), font.empty() ? "" : font.c_str(), 1.0, 0.0);
+      a->SetDisplayType(Aspect_TODT_SUBTITLE);
+      a->SetColorSubTitle(Quantity_ColorRGBA(occ(textBack)));
+      g->SetGroupPrimitivesAspect(a);
+      return g;
+    };
     for (const auto& t : texts) {
-      Handle(Graphic3d_Group)& g = groups[t.c.rgb()];
-      if (g.IsNull()) {
-        g = prs->NewGroup();
-        Handle(Graphic3d_AspectText3d) a = new Graphic3d_AspectText3d(occ(t.c), font.empty() ? "" : font.c_str(), 1.0, 0.0);
-        a->SetDisplayType(Aspect_TODT_SUBTITLE);
-        a->SetColorSubTitle(Quantity_ColorRGBA(occ(textBack)));
-        g->SetGroupPrimitivesAspect(a);
+      Handle(Graphic3d_Group) g;
+      if (t.dx != 0) {  // a group of its own about p, in device pixels facing the viewer (as the sprites)
+        g = textGroup(t.c);
+        g->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_ZoomRotatePers, gp_Pnt(t.p[0], t.p[1], t.p[2])));
+      } else {
+        Handle(Graphic3d_Group)& shared = groups[t.c.rgb()];
+        if (shared.IsNull()) shared = textGroup(t.c);
+        g = shared;
       }
-      Handle(Graphic3d_Text) text = new Graphic3d_Text(static_cast<float>(13.0 * scale));
+      Handle(Graphic3d_Text) text = new Graphic3d_Text(static_cast<float>(t.size * scale));
       text->SetText(TCollection_ExtendedString(t.s.toUtf8().constData(), Standard_True));
-      text->SetPosition(gp_Pnt(t.p[0], t.p[1], t.p[2]));
-      text->SetHorizontalAlignment(t.left ? Graphic3d_HTA_LEFT : Graphic3d_HTA_CENTER);
+      text->SetPosition(t.dx != 0 ? gp_Pnt(t.dx * scale, 0, 0) : gp_Pnt(t.p[0], t.p[1], t.p[2]));
+      text->SetHorizontalAlignment(t.left ? Graphic3d_HTA_LEFT : t.right ? Graphic3d_HTA_RIGHT : Graphic3d_HTA_CENTER);
       text->SetVerticalAlignment(Graphic3d_VTA_CENTER);
       g->AddText(text);
     }
@@ -253,7 +266,8 @@ SketchEditor::SketchEditor(AppDocument* doc, Viewport* viewport, JobRunner* jobs
   m_dimensionHandle=new DimensionHandle(viewport,jobs);qApp->installEventFilter(this);
   m_toolPreviewTimer.setSingleShot(true);m_toolPreviewTimer.setInterval(120);
   connect(&m_toolPreviewTimer,&QTimer::timeout,this,[this]{if(!m_active)return;if(m_editJob){m_toolPreviewTimer.start();return;}previewTool();});
-  connect(m_dimensionHandle,&DimensionHandle::valueChanged,this,[this](const QString& text){m_options["distance"]=text;scheduleToolPreview();emit workflowChanged();});
+  // Pulled or typed: the offset's sides are held from here (holdOffsetSides), taken before the new value goes in.
+  connect(m_dimensionHandle,&DimensionHandle::valueChanged,this,[this](const QString& text){holdOffsetSides();m_options["distance"]=text;scheduleToolPreview();emit workflowChanged();});
   m_dimensionHandle->setLabel(tr("Offset"));m_dimensionHandle->setCapturesKeys(false);  // the keys come through sketchKey
   connect(m_dimensionHandle,&DimensionHandle::accepted,this,[this](bool keep){if(m_active && m_tool=="offset" && !m_sel.empty())applyTool(keep);});
   m_input=new DynamicInput(viewport);
@@ -316,7 +330,7 @@ SketchEditor::SketchEditor(AppDocument* doc, Viewport* viewport, JobRunner* jobs
   m_tipTimer.setSingleShot(true);
   m_tipTimer.setInterval(500);
   connect(&m_tipTimer, &QTimer::timeout, this, [this] {
-    if (!m_active || !m_inView || !m_tipShown || m_hover.kind != Hit::Dimension || m_hover.id != m_tipShown) return;
+    if (!m_active || !m_inView || !m_tipShown || tipTarget() != m_tipShown) return;
     QToolTip::showText(QCursor::pos() + QPoint(14, 18), constraintTip(m_tipShown), m_viewport, QRect(), 8000);
   });
   m_relayoutTimer.setSingleShot(true);
@@ -376,6 +390,7 @@ void SketchEditor::setVisible(bool visible) {
 }
 
 void SketchEditor::begin(const std::string& sketchId, const QString& name, const opad::json& plane, const opad::Frame& frame, const opad::json& geometry) {
+  resetOffsetSides();
   ++m_geometryRevision;if(m_geometryJob)m_geometryJob->cancel();m_geometryJob=nullptr;m_geometry.reset();
   ++m_session;m_toolPreview.reset();m_previewRequested=false;
   ++m_modelRevision;  // what previews cached by curve id (trim cuts, an extend's run) was the last sketch's: ids start again
@@ -388,6 +403,7 @@ void SketchEditor::begin(const std::string& sketchId, const QString& name, const
   m_frame = frame;
   m_sk = Sketch::from_json(geometry);
   m_initialGeometry = m_sk.to_json();
+  m_nextDim = opad::design::next_dimension_number(m_doc->doc);
   if (m_sk.points.empty()) m_sk.add_point(0, 0, true);  // the origin: something to constrain the first curve to
   m_solved={}; // analysed after setup; opening never changes stored coordinates
   m_undo.clear();
@@ -420,7 +436,7 @@ void SketchEditor::begin(const std::string& sketchId, const QString& name, const
 void SketchEditor::end() {
   if (!m_active) return;
   m_toolPreviewTimer.stop();m_dwellTimer.stop();m_relayoutTimer.stop();m_dimensionHandle->hide();
-  m_hover = Hit{};hoverTip();forgetTyped();m_input->setFields({});m_input->hide();
+  m_hover = Hit{};m_inView = false;hoverTip();forgetTyped();m_input->setFields({});m_input->hide();
   m_viewport->removeOverlay(m_toolPreviewOverlay);m_toolPreviewOverlay.Nullify();
   ++m_geometryRevision;++m_fillRevision;if(m_geometryJob)m_geometryJob->cancel();m_geometryJob=nullptr;m_geometry.reset();
   m_viewport->setEdgeHover(false);
@@ -469,10 +485,11 @@ void SketchEditor::cancel_change() {
 
 bool SketchEditor::end_change(const QString& what) {
   m_inChange = false;
+  opad::design::number_dimensions(m_sk, m_nextDim);  // a new dimension (or a pasted copy) takes its document-wide name at once
   if(m_sk.points.size()>300) {
     const auto after=std::make_shared<Sketch>(m_sk),before=std::make_shared<Sketch>(m_before);const auto result=std::make_shared<SolveResult>();
     const auto oldPlane=m_beforePlane;const auto oldFrame=m_beforeFrame;const auto options=solveOptions();const int session=m_session;
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});QPointer<SketchEditor> guard(this);
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();QPointer<SketchEditor> guard(this);
     m_editJob=m_jobs->async(what,[after,result,options,defs](Progress p){if(p.cancelled())return;evaluate_dimensions(*after,ParamTable(defs));*result=solve(*after,options);if(!result->converged)throw opad::Error("the edit conflicts with existing constraints");},[this,guard,after,before,result,session,oldPlane,oldFrame](bool ok,const QString& error){
       if(!guard||!m_active||session!=m_session)return;m_editJob=nullptr;++m_modelRevision;  // what previews cached is stale either way
       if(ok){m_sk=*after;m_solved=*result;m_undo.push_back({*before,oldPlane,oldFrame});m_redo.clear();m_modified=true;}
@@ -483,7 +500,7 @@ bool SketchEditor::end_change(const QString& what) {
   }
   SolveResult r;
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     evaluate_dimensions(m_sk,ParamTable(defs));
     r = solve(m_sk,solveOptions());
   } catch (const std::exception& e) {
@@ -498,7 +515,9 @@ bool SketchEditor::end_change(const QString& what) {
     m_sk = m_before;  // never leave the sketch over-constrained: the change is refused
     m_plane=m_beforePlane;m_frame=m_beforeFrame;
     QStringList ids;for(int id:r.failed)ids<<QString::number(id);
-    emit status(tr("%1 conflicts with constraints %2. Edit or remove them, or switch a dimension to reference.").arg(what,ids.join(", ")));
+    const QString why=tr("%1 conflicts with constraints %2. Edit or remove them, or switch a dimension to reference.").arg(what,ids.join(", "));
+    emit status(why);
+    emit refused(why);  // a toast too: on the status line alone the refusal went unseen
     rebuild();
     return false;
   }
@@ -514,6 +533,7 @@ bool SketchEditor::end_change(const QString& what) {
 }
 
 void SketchEditor::undo() {
+  resetOffsetSides();
   if(m_previewComputing && m_editJob){invalidatePreview();m_editJob->cancel();m_editJob=nullptr;m_previewComputing=false;}
   if(m_editJob){
     if(!m_undoPending){m_undoPending=true;connect(m_editJob,&Job::finished,this,[this]{m_undoPending=false;if(m_active)undo();},Qt::QueuedConnection);}
@@ -543,6 +563,7 @@ void SketchEditor::undo() {
 
 void SketchEditor::redo() {
   if (m_editJob || m_redo.empty()) return;
+  resetOffsetSides();
   ++m_modelRevision;
   invalidatePreview();
   const bool planeChanged=m_plane!=m_redo.back().plane;
@@ -609,24 +630,9 @@ SketchEditor::Hit SketchEditor::hitTest(double u, double v) const {
     if (d < best) { best = d; hit = {Hit::Point, p.id}; }
   }
   if (hit.kind != Hit::None) return hit;
-  for (const auto& c : m_sk.constraints) {
-    if (curvesOnly) break;
-    if (!c.is_dimension() || !selectable(c.id)) continue;
-    double lu, lv;
-    labelPosition(c, lu, lv);
-    if (std::fabs(lu - u) < 3.5 * t && std::fabs(lv - v) < 1.4 * t) return {Hit::Dimension, c.id};
-  }
+  if (!curvesOnly)
+    if (const Hit c = constraintAt(u, v); c.kind != Hit::None) return c;
   best = t;
-  // A constraint's badge faces the viewer at its size in pixels (a sprite): it is hit on the screen, where the view shows it now.
-  if(!curvesOnly && !m_glyphHits.empty()) {
-    const QPoint at=m_viewport->widgetPoint(m_frame.to_world(u,v));
-    for(size_t i=0;i<m_glyphHits.size() && i<m_glyphAnchors.size();++i) {
-      const int id=std::get<0>(m_glyphHits[i]);const GlyphAnchor& g=m_glyphAnchors[i];
-      if(!selectable(id))continue;
-      const QPoint anchor=m_viewport->widgetPoint(m_frame.to_world(g.u,g.v));
-      if(std::fabs(anchor.x()+g.dx-at.x())<kHandlePixels && std::fabs(anchor.y()-g.dy-at.y())<kHandlePixels)return {Hit::Dimension,id};
-    }
-  }
   for (size_t index : localCandidates.entities) {
     const auto& e=m_sk.entities[index];
     if (!selectable(e.id)) continue;
@@ -634,6 +640,42 @@ SketchEditor::Hit SketchEditor::hitTest(double u, double v) const {
     if (d < best) { best = d; hit = {Hit::Entity, e.id}; }
   }
   return hit;
+}
+
+// A dimension's value or a constraint's badge under (u, v), in any tool: hitTest's own (except in Trim, Extend and Split,
+// whose clicks take the curve), and the hover tip's everywhere (hoverTip).
+SketchEditor::Hit SketchEditor::constraintAt(double u, double v) const {
+  if (!m_geometry || m_geometryJob) return {};
+  const double t = tol();
+  // The name drawn after a value (rebuild: every value while a value box is open, else a selected or hovered one's) is part
+  // of its label: a click there inserts it into the box, and the hover stays on the label while the pointer is over it.
+  const bool naming = dimensionBoxOpen();
+  const QPoint pointer = m_viewport->widgetPoint(m_frame.to_world(u, v));
+  const QFontMetricsF value([] { QFont f(theme::ui().family()); f.setPixelSize(13); return f; }());
+  const QFontMetricsF name([] { QFont f(theme::ui().family()); f.setPixelSize(11); return f; }());
+  for (const auto& c : m_sk.constraints) {
+    if (!c.is_dimension() || !selectable(c.id)) continue;
+    double lu, lv;
+    labelPosition(c, lu, lv);
+    if (std::fabs(lu - u) < 3.5 * t && std::fabs(lv - v) < 1.4 * t) return {Hit::Dimension, c.id};
+    if (naming ? c.id != m_dimEditing : nameShown(c.id)) {
+      const QPoint label = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
+      const double dx = pointer.x() - label.x(), from = value.horizontalAdvance(dimensionText(c, false)) / 2;
+      if (std::abs(pointer.y() - label.y()) < 10 && dx > from && dx < from + 10 + name.horizontalAdvance(dimensionName(c))) return {Hit::Dimension, c.id};
+    }
+  }
+  // A constraint's badge faces the viewer at its size in pixels (a sprite): it is hit on the screen, where the view shows it now.
+  if (!m_glyphHits.empty()) {
+    const QPoint at = m_viewport->widgetPoint(m_frame.to_world(u, v));
+    for (size_t i = 0; i < m_glyphHits.size() && i < m_glyphAnchors.size(); ++i) {
+      const int id = std::get<0>(m_glyphHits[i]);
+      const GlyphAnchor& g = m_glyphAnchors[i];
+      if (!selectable(id)) continue;
+      const QPoint anchor = m_viewport->widgetPoint(m_frame.to_world(g.u, g.v));
+      if (std::fabs(anchor.x() + g.dx - at.x()) < kHandlePixels && std::fabs(anchor.y() - g.dy - at.y()) < kHandlePixels) return {Hit::Dimension, id};
+    }
+  }
+  return {};
 }
 
 SketchEditor::Snap SketchEditor::snap(double u, double v, bool infer, bool grid) const {
@@ -1020,10 +1062,17 @@ void SketchEditor::sketchPress(double u, double v, Qt::KeyboardModifiers mods) {
   const bool edgeSelection=!mirrorLine && QStringList{"offset","move","rotate","align","scale","copy","rect_pattern","polar_pattern","break","explode","mirror","break_link"}.contains(m_tool);
   if(edgeSelection && hitTest(u,v).kind==Hit::None){
     if(!(mods & (Qt::ShiftModifier|Qt::ControlModifier)))m_sel.clear();
-    m_boxSelecting=true;m_dragU=m_boxU=u;m_dragV=m_boxV=v;rebuild();emit changed();return;
+    m_boxStart=m_sel;
+    startWindow(u,v);rebuild();emit changed();return;
   }
   if ((m_tool=="select" || (m_tool=="spline" && m_chain.empty())) && mods.testFlag(Qt::AltModifier)) return insertSplineNode(u,v);
-  if (m_dimEdit && m_dimEdit->isVisible()) commitDimensionEdit();
+  // A value box open and another dimension clicked: its name goes into the box at the caret (an expression built by
+  // clicking, d3 * 2); the box stays open. Anything else applies the box first.
+  if (dimensionBoxOpen()) {
+    const Hit h = constraintAt(u, v);
+    if (const SkConstraint* other = h.kind == Hit::Dimension ? m_sk.constraint(h.id) : nullptr; other && other->is_dimension()) return insertDimensionName(h.id);
+    commitDimensionEdit();
+  }
   if (m_tool == "trim") {  // a click trims at its release; a drag first is a fence (UI-28)
     m_fencing = true;
     m_fenceMoved = false;
@@ -1052,8 +1101,8 @@ void SketchEditor::sketchPress(double u, double v, Qt::KeyboardModifiers mods) {
     m_dragU = u;
     m_dragV = v;
     m_dragStart.clear();
-    m_boxSelecting=h.kind==Hit::None;
-    m_boxU=u;m_boxV=v;
+    m_boxSelecting=false;
+    if(h.kind==Hit::None)startWindow(u,v);
     if (h.kind == Hit::Point) {
       if (const SkPoint* p = m_sk.point(h.id)) m_dragStart.push_back({p->id, {p->x, p->y}});
     } else if (h.kind == Hit::Entity) {
@@ -1127,7 +1176,17 @@ bool SketchEditor::dragSnap(double u, double v, Qt::KeyboardModifiers mods, doub
 
 void SketchEditor::sketchMove(double u, double v, Qt::KeyboardModifiers mods, bool dragging) {
   if (!m_active) return;
-  if(m_boxSelecting && dragging) {m_boxU=u;m_boxV=v;updateTransient();return;}
+  if(m_boxSelecting && dragging) {
+    m_boxU=u;m_boxV=v;
+    if(m_lassoing) {
+      // The lasso's rule is set by its first few pixels on screen (rightwards: window); its path takes a point every two pixels.
+      if(!m_lassoSide && std::fabs(screenDx(u-m_dragU,v-m_dragV))>=4)m_lassoSide=screenDx(u-m_dragU,v-m_dragV)>0?1:-1;
+      double rx=1,ry=0,ux=0,uy=1;pixelAxes(rx,ry,ux,uy);
+      const auto& last=m_lassoPath.back();
+      if(std::hypot(u-last.first,v-last.second)>=2*std::hypot(rx,ry))m_lassoPath.push_back({u,v});
+    }
+    updateTransient();return;
+  }
   if(m_imageDrag && dragging) {imageDragTo(u,v);return;}
   if(m_fencing && dragging) {
     m_fenceToU=u;m_fenceToV=v;
@@ -1207,7 +1266,18 @@ void SketchEditor::sketchMove(double u, double v, Qt::KeyboardModifiers mods, bo
   m_cursor = typedPoint(s);  // typed values hold it
   m_haveCursor = true;
   trackSlotSweep();  // an arc slot's end: which way round the pointer went
-  if(m_tool=="offset" && !dragging && !m_geometryJob)updateDimensionHandle();
+  if(m_tool=="offset" && !dragging && !m_geometryJob) {
+    updateDimensionHandle();
+    // Until the sides are held the copy goes to the pointer's side: the pointer crossing a chain (or the arrow turning
+    // round) asks for a new preview, keeping the shown one until it comes. It only moved the arrow, so the preview kept the
+    // old side while Apply took the new one.
+    // Compared with the sides the last preview was asked for: the shown one stays drawn but is no longer the one Apply
+    // commits (an Enter before the new one comes makes the new side, as the arrow shows it), and a job still computing the
+    // old side is dropped. A pending preview reads the pointer when it starts anyway.
+    if(!offsetSidesHeld() && !m_sel.empty() && !m_toolPreviewTimer.isActive() && m_offsetPlanned.sel==m_sel && offsetSideKey()!=m_offsetPlanned.key) {
+      invalidatePreview(true);dropPreviewJob();m_toolPreviewTimer.start(120);
+    }
+  }
   if (redraw) {if(m_placingDim||dimensionHover)rebuild();else updateTransient();}
   updateInput();  // the pointer's values, beside it
   noteHints();
@@ -1354,11 +1424,35 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
   }
   if(m_active && m_boxSelecting) {
     m_boxSelecting=false;
-    if(m_geometry && !m_geometryJob && std::hypot(u-m_dragU,v-m_dragV)>tol()) {
-      const double x0=std::min(u,m_dragU),x1=std::max(u,m_dragU),y0=std::min(v,m_dragV),y1=std::max(v,m_dragV);
-      const bool crossing=u<m_dragU;
-      auto inside=[&](double x,double y){return x>=x0 && x<=x1 && y>=y0 && y<=y1;};
+    m_boxU=u;m_boxV=v;
+    const bool lasso=m_lassoing;
+    if(lasso)m_lassoPath.push_back({u,v});
+    const bool crossing=windowCrossing();
+    // The lasso: its path closed back to the start. Its extent and box (what the geometry cache is asked for).
+    double x0=std::min(u,m_dragU),x1=std::max(u,m_dragU),y0=std::min(v,m_dragV),y1=std::max(v,m_dragV);
+    if(lasso)for(const auto& [x,y]:m_lassoPath)x0=std::min(x0,x),x1=std::max(x1,x),y0=std::min(y0,y),y1=std::max(y1,y);
+    const bool big=lasso?m_lassoPath.size()>=3 && std::max(x1-x0,y1-y0)>tol():std::hypot(u-m_dragU,v-m_dragV)>tol();
+    const std::vector<std::pair<double,double>> path=std::move(m_lassoPath);
+    m_lassoPath.clear();m_lassoing=false;
+    if(m_geometry && !m_geometryJob && big) {
+      auto inside=[&](double x,double y) {
+        if(!lasso)return x>=x0 && x<=x1 && y>=y0 && y<=y1;
+        bool in=false;  // even-odd: a ray to +u crosses the closed path an odd number of times
+        for(size_t i=0,j=path.size()-1;i<path.size();j=i++) {
+          const auto [xi,yi]=path[i];const auto [xj,yj]=path[j];
+          if((yi>y)!=(yj>y) && x<(xj-xi)*(y-yi)/(yj-yi)+xi)in=!in;
+        }
+        return in;
+      };
       auto crosses=[&](double ax,double ay,double bx,double by) {
+        if(lasso) {  // the segment meets one of the closed path's sides
+          auto side=[](double px,double py,double qx,double qy,double rx,double ry){const double c=(qx-px)*(ry-py)-(qy-py)*(rx-px);return (c>0)-(c<0);};
+          for(size_t i=0,j=path.size()-1;i<path.size();j=i++) {
+            const auto [cx,cy]=path[j];const auto [dx,dy]=path[i];
+            if(side(ax,ay,bx,by,cx,cy)*side(ax,ay,bx,by,dx,dy)<0 && side(cx,cy,dx,dy,ax,ay)*side(cx,cy,dx,dy,bx,by)<0)return true;
+          }
+          return false;
+        }
         double low=0,high=1;
         auto clip=[&](double p,double q){if(std::fabs(p)<1e-15)return q>=0;double r=q/p;if(p<0)low=std::max(low,r);else high=std::min(high,r);return low<=high;};
         return clip(ax-bx,ax-x0)&&clip(bx-ax,x1-ax)&&clip(ay-by,ay-y0)&&clip(by-ay,y1-ay);
@@ -1367,13 +1461,26 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
       std::set<int> selected(m_sel.begin(),m_sel.end());
       for(size_t index:candidates.entities){if(index>=m_sk.entities.size())continue;const auto& e=m_sk.entities[index];if(!selectable(e.id))continue;
         const auto pts=sampled(e);bool all=!pts.empty(),any=false;
-        for(size_t i=0;i<pts.size();++i) {bool in=inside(pts[i].first,pts[i].second);all&=in;any|=in;if(i)any|=crosses(pts[i-1].first,pts[i-1].second,pts[i].first,pts[i].second);}
+        for(size_t i=0;i<pts.size();++i) {
+          bool in=inside(pts[i].first,pts[i].second);all&=in;any|=in;
+          if(i && (crossing || lasso) && crosses(pts[i-1].first,pts[i-1].second,pts[i].first,pts[i].second)){any=true;if(lasso)all=false;}
+        }
         if(crossing?any:all)if(selected.insert(e.id).second)m_sel.push_back(e.id);
       }
       if(m_tool=="select")for(size_t index:candidates.points){if(index>=m_sk.points.size())continue;const auto& p=m_sk.points[index];if(selectable(p.id)&&inside(p.x,p.y)&&selected.insert(p.id).second)m_sel.push_back(p.id);}
       if(m_tool=="select")for(const auto& c:m_sk.constraints)if(selectable(c.id)) {double x,y;labelPosition(c,x,y);if(inside(x,y))m_sel.push_back(c.id);}
     }
-    if(m_tool=="offset" && chainOnClick())selectConnected();
+    // Each curve the window added brings its chain, as a click does; what was picked before stays as it was (a curve dropped
+    // from a chain stays dropped when a Shift window adds others).
+    if(m_tool=="offset" && chainOnClick()) {
+      const std::set<int> before(m_boxStart.begin(),m_boxStart.end());
+      std::vector<int> seeds;for(int id:m_sel)if(!before.count(id))seeds.push_back(id);
+      if(!seeds.empty()) {
+        invalidatePreview();
+        std::set<int> have(m_sel.begin(),m_sel.end());
+        for(int id:chain_entities(m_sk,seeds))if(have.insert(id).second)m_sel.push_back(id);
+      }
+    }
     if(m_tool=="break_link")m_sel.erase(std::remove_if(m_sel.begin(),m_sel.end(),[this](int id){const auto* e=m_sk.entity(id);return !e || e->source.is_null();}),m_sel.end());  // linked curves only
     rebuild();emit changed();if(m_tool!="select"){toolPrompt();scheduleToolPreview();}return;
   }
@@ -1391,7 +1498,7 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
     const int dragged = m_dragHit.id, point = m_dropPoint, curve = m_dropCurve, session = m_session;
     const auto options = solveOptions();
     std::vector<ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     QPointer<SketchEditor> guard(this);
     m_editJob = m_jobs->async(point ? tr("Merging points") : tr("Putting the point on the curve"), [attempt, result, dragged, point, curve, options, defs](Progress progress) {
       if (progress.cancelled()) return;
@@ -1423,7 +1530,7 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
       if (m_dropPoint) merge_points(attempt, m_dragHit.id, m_dropPoint);
       else attempt.add_constraint(SkConstraint::Type::Coincident, {m_dragHit.id, m_dropCurve});
       std::vector<ParamDef> defs;
-      for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+      defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
       evaluate_dimensions(attempt, ParamTable(defs));
       const SolveResult r = solve(attempt, solveOptions());
       if (!r.converged) throw opad::Error("the sketch would not solve so");
@@ -1446,12 +1553,24 @@ void SketchEditor::sketchRelease(double u, double v, Qt::KeyboardModifiers) {
   emit changed();
 }
 
-void SketchEditor::sketchDoubleClick(double u, double v) {
+void SketchEditor::sketchDoubleClick(double u, double v, Qt::KeyboardModifiers mods) {
   if (!m_active) return;
   if (m_tool == "line" || (m_tool == "spline" && !m_chain.empty())) return finishChain();
   const Hit h = hitTest(u, v);
   if((m_tool=="select" || m_tool=="spline") && h.kind==Hit::Point) {m_sel={h.id};editSplineNode();return;}
-  if (h.kind == Hit::Dimension) editDimension(h.id, false);
+  if (h.kind == Hit::Dimension && dimensionBoxOpen()) return;  // its press put its name into the open box
+  if (h.kind == Hit::Dimension) return editDimension(h.id, false);  // a dimension's value, an offset's distance: edited
+  // A curve: the whole chain connected to it through shared ends, as other CAD programs select it; Shift or Ctrl adds the
+  // chain to the selection.
+  if (m_tool == "select" && h.kind == Hit::Entity) {
+    if (!(mods & (Qt::ShiftModifier | Qt::ControlModifier))) m_sel.clear();
+    for (int id : connected_entities(m_sk, {h.id}))
+      if (selectable(id) && std::find(m_sel.begin(), m_sel.end(), id) == m_sel.end()) m_sel.push_back(id);
+    m_dragging = m_boxSelecting = false;
+    emit status(tr("The connected chain: %1 curves selected").arg(m_sel.size()));
+    rebuild();
+    emit changed();
+  }
 }
 
 // At the shortcut override (from the view, a tool panel or the main window): which keys are the sketch's, so no window
@@ -1580,6 +1699,8 @@ void SketchEditor::rebuild() {
   auto W = [&](double u, double v) { return m_frame.to_world(u, v); };
   const double px = m_viewport->pixelSize();
   m_samplePixelSize=px;
+  const bool naming = dimensionBoxOpen();  // a value box waits: every dimension shows the name a click would insert
+  const QFontMetricsF labelMetrics([] { QFont f(theme::ui().family()); f.setPixelSize(13); return f; }());
   const std::set<int> freePts(m_solved.free_points.begin(), m_solved.free_points.end());
   const std::set<int> selected(m_sel.begin(), m_sel.end());
   const std::set<int> picked(m_picked.begin(), m_picked.end());
@@ -1601,7 +1722,7 @@ void SketchEditor::rebuild() {
       bool held = false;
       for (const auto& c : m_sk.constraints)
         if (!c.reference && std::find(c.refs.begin(), c.refs.end(), e.id) != c.refs.end() &&
-            (c.type == SkConstraint::Type::Radius || c.type == SkConstraint::Type::Diameter || c.type == SkConstraint::Type::Equal || c.type == SkConstraint::Type::Tangent || c.type == SkConstraint::Type::Coincident || c.type == SkConstraint::Type::Fix || c.type == SkConstraint::Type::Rigid))
+            (c.type == SkConstraint::Type::Radius || c.type == SkConstraint::Type::Diameter || c.type == SkConstraint::Type::MinorRadius || c.type == SkConstraint::Type::Equal || c.type == SkConstraint::Type::Tangent || c.type == SkConstraint::Type::Coincident || c.type == SkConstraint::Type::Fix || c.type == SkConstraint::Type::Rigid))
           held = true;
       free = free || !held;
     }
@@ -1795,15 +1916,62 @@ void SketchEditor::rebuild() {
           d.thin.push_back({W(ex, ey), W(ex + s * (tx * 9 + nx * 3) * px, ey + s * (ty * 9 + ny * 3) * px), col});
         }
       }
-    } else if (c.type == T::Distance && c.refs.size() == 2) {  // point-line or line-line: from the point to its foot
+    } else if (c.type == T::Distance && c.refs.size() == 2) {
+      // Point-line or two parallel lines: a dimension line across the gap through the label, arrow heads at both ends,
+      // extension lines from the curves out to it where it lies past them (the line-to-line one only drew a stroke from the
+      // first line's start to its foot, which lies on the joining side of a U: the value seemed to hang alone).
       const SkEntity* line = m_sk.entity(c.refs[1]);
       const SkEntity* first = m_sk.entity(c.refs[0]);
-      double qx = 0, qy = 0;
-      const bool havePoint = first ? (first->p.size() >= 1 && P(first->p[0], qx, qy)) : P(c.refs[0], qx, qy);
-      if (line && line->p.size() >= 2 && havePoint && P(line->p[0], ax, ay) && P(line->p[1], bx, by)) {
-        const double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
-        const double k = len2 < 1e-18 ? 0 : ((qx - ax) * dx + (qy - ay) * dy) / len2;
-        d.thin.push_back({W(qx, qy), W(ax + k * dx, ay + k * dy), col});
+      const bool firstLine = first && first->type == SkEntity::Type::Line && first->p.size() >= 2;
+      double qx = 0, qy = 0, q2x = 0, q2y = 0;
+      const bool haveFirst = firstLine ? P(first->p[0], qx, qy) && P(first->p[1], q2x, q2y) : P(c.refs[0], qx, qy);
+      if (line && line->p.size() >= 2 && haveFirst && P(line->p[0], ax, ay) && P(line->p[1], bx, by)) {
+        const double dx = bx - ax, dy = by - ay, len = std::hypot(dx, dy);
+        if (len > 1e-9) {
+          const double ux = dx / len, uy = dy / len;  // along the measured line
+          auto foot = [&](double x, double y, double& fx, double& fy) {  // onto the measured line, unbounded
+            const double k = (x - ax) * ux + (y - ay) * uy;
+            fx = ax + k * ux;
+            fy = ay + k * uy;
+          };
+          // From the nearest point of a segment to (x, y), when (x, y) lies past its ends (on it otherwise: nothing to draw).
+          auto extension = [&](double sx, double sy, double ex, double ey, double x, double y) {
+            const double vx = ex - sx, vy = ey - sy, l2 = vx * vx + vy * vy;
+            const double s = l2 < 1e-18 ? 0 : std::clamp(((x - sx) * vx + (y - sy) * vy) / l2, 0.0, 1.0);
+            const double nx0 = sx + s * vx, ny0 = sy + s * vy;
+            if (std::hypot(x - nx0, y - ny0) > 0.5 * px) d.thin.push_back({W(nx0, ny0), W(x, y), col});
+          };
+          double e1x, e1y, e2x, e2y;  // the dimension line's ends: on the first curve's side, on the measured line
+          if (firstLine) {  // both feet of the label: the dimension line runs through it, square to both lines
+            const double k = (lu - qx) * ux + (lv - qy) * uy;
+            e1x = qx + k * ux;
+            e1y = qy + k * uy;
+            foot(lu, lv, e2x, e2y);
+            extension(qx, qy, q2x, q2y, e1x, e1y);
+          } else {  // from the point square to the line, moved along the line to the label
+            double fx, fy;
+            foot(qx, qy, fx, fy);
+            const double off = (lu - qx) * ux + (lv - qy) * uy;
+            e1x = qx + ux * off;
+            e1y = qy + uy * off;
+            e2x = fx + ux * off;
+            e2y = fy + uy * off;
+            if (std::hypot(e1x - qx, e1y - qy) > 0.5 * px) d.thin.push_back({W(qx, qy), W(e1x, e1y), col});
+          }
+          extension(ax, ay, bx, by, e2x, e2y);
+          const double gx = e2x - e1x, gy = e2y - e1y, gap = std::hypot(gx, gy);
+          if (gap > 1e-9) {
+            const double tx = gx / gap, ty = gy / gap, nx = -ty, ny = tx;
+            d.thin.push_back({W(e1x, e1y), W(e2x, e2y), col});
+            for (const auto& [ex, ey, s] : {std::tuple{e1x, e1y, 1.0}, std::tuple{e2x, e2y, -1.0}}) {  // arrow heads
+              d.thin.push_back({W(ex, ey), W(ex + s * (tx * 9 - nx * 3) * px, ey + s * (ty * 9 - ny * 3) * px), col});
+              d.thin.push_back({W(ex, ey), W(ex + s * (tx * 9 + nx * 3) * px, ey + s * (ty * 9 + ny * 3) * px), col});
+            }
+            const double side = (lu - e1x) * nx + (lv - e1y) * ny;  // the value beside its dimension line, not on it
+            lu += nx * 9 * px * (side < 0 ? -1 : 1);
+            lv += ny * 9 * px * (side < 0 ? -1 : 1);
+          }
+        }
       }
     } else if (c.type == T::Offset) {  // a leader from the source to the offset (arrow head on it), on to the value
       double mu, mv, nu, nv;
@@ -1816,6 +1984,20 @@ void SketchEditor::rebuild() {
           d.thin.push_back({W(ex, ey), W(ex - s * (tx * 9 - nx * 3) * px, ey - s * (ty * 9 - ny * 3) * px), col});
           d.thin.push_back({W(ex, ey), W(ex - s * (tx * 9 + nx * 3) * px, ey - s * (ty * 9 + ny * 3) * px), col});
         }
+      }
+    } else if ((c.type == T::MajorRadius || c.type == T::MinorRadius) && !c.refs.empty()) {
+      // The half-axis it holds, from the centre to the curve (the minor one on the label's side), then on to the label.
+      const SkEntity* e = m_sk.entity(c.refs[0]);
+      if (e && e->p.size() > 1 && P(e->p[0], ax, ay) && P(e->p[1], bx, by)) {
+        const double mx = bx - ax, my = by - ay, major = std::max(1e-12, std::hypot(mx, my));
+        double ex = bx, ey = by;
+        if (c.type == T::MinorRadius) {
+          const double side = (lv - ay) * mx - (lu - ax) * my < 0 ? -1 : 1;
+          ex = ax - my / major * e->r * side;
+          ey = ay + mx / major * e->r * side;
+        }
+        d.thin.push_back({W(ax, ay), W(ex, ey), col});
+        d.thin.push_back({W(ex, ey), W(lu, lv), col});
       }
     } else if ((c.type == T::Radius || c.type == T::Diameter) && !c.refs.empty()) {
       const SkEntity* e = m_sk.entity(c.refs[0]);
@@ -1846,9 +2028,31 @@ void SketchEditor::rebuild() {
         const int n = 24;
         for (int i = 0; i < n; ++i)
           d.thin.push_back({W(ox + r * std::cos(a0 + sweep * i / n), oy + r * std::sin(a0 + sweep * i / n)), W(ox + r * std::cos(a0 + sweep * (i + 1) / n), oy + r * std::sin(a0 + sweep * (i + 1) / n)), col});
+        const double turn = sweep < 0 ? -1 : 1;
+        for (const auto& [angle, s, sx, sy, tx2, ty2] : {std::tuple{a0, 1.0, ax, ay, bx, by}, std::tuple{a0 + sweep, -1.0, cx, cy, ex, ey}}) {
+          const double px0 = ox + r * std::cos(angle), py0 = oy + r * std::sin(angle);
+          // An extension line from its line out to the arc's end where the arc reaches past the line's ends.
+          const double vx = tx2 - sx, vy = ty2 - sy, l2 = vx * vx + vy * vy;
+          const double k = l2 < 1e-18 ? 0 : std::clamp(((px0 - sx) * vx + (py0 - sy) * vy) / l2, 0.0, 1.0);
+          if (std::hypot(px0 - sx - k * vx, py0 - sy - k * vy) > 0.5 * px) d.thin.push_back({W(sx + k * vx, sy + k * vy), W(px0, py0), col});
+          // An arrow head pointing out along the arc at its end.
+          const double ux = -std::sin(angle) * turn * s, uy = std::cos(angle) * turn * s, rx = std::cos(angle), ry = std::sin(angle);
+          d.thin.push_back({W(px0, py0), W(px0 + (ux * 9 - rx * 3) * px, py0 + (uy * 9 - ry * 3) * px), col});
+          d.thin.push_back({W(px0, py0), W(px0 + (ux * 9 + rx * 3) * px, py0 + (uy * 9 + ry * 3) * px), col});
+        }
       }
     }
-    if (!(m_dimEdit && m_dimEdit->isVisible() && m_dimEditing == c.id)) d.texts.push_back({W(lu, lv), dimensionText(c), col});  // the value box covers it while typing
+    if (naming && m_dimEditing == c.id) return;  // the value box covers it while typing
+    const QString value = dimensionText(c, false);
+    d.texts.push_back({W(lu, lv), value, col});
+    // Beside the value, along the screen's own right (the label faces the viewer): a small "fx" before it when an
+    // expression drives it, and while a value box is open each dimension's name after it, in the colour of what a click
+    // would take (the click puts the name into the box: insertDimensionName).
+    const double half = labelMetrics.horizontalAdvance(value) / 2 + 5;
+    if (expressionDriven(c)) d.texts.push_back({W(lu, lv), QStringLiteral("fx"), col, false, 10, true, -half});
+    if (naming && c.id) d.texts.push_back({W(lu, lv), dimensionName(c), t.candidate, true, 11, false, half});
+    // Selected or under the pointer, with no box open: its name, small and muted (what another value can refer to).
+    else if (!pending && nameShown(c.id)) d.texts.push_back({W(lu, lv), dimensionName(c), t.fg3, true, 11, false, half});
   };
   for (const auto& c : m_sk.constraints)
     if (c.is_dimension()) dimension(c, false);
@@ -1913,6 +2117,13 @@ size_t SketchEditor::sketchSolid(const QColor& c) const {
   return n;
 }
 
+size_t SketchEditor::sketchThin(const QColor& c) const {
+  size_t n = 0;
+  if (!m_prs.IsNull())
+    for (const auto& s : static_cast<const SketchPrs*>(m_prs.get())->thin) n += s.c == c;
+  return n;
+}
+
 size_t SketchEditor::transientLocked() const { return m_transientPrs.IsNull() ? 0 : static_cast<const SketchPrs*>(m_transientPrs.get())->locked.size(); }
 size_t SketchEditor::transientCursor() const { return m_transientPrs.IsNull() ? 0 : static_cast<const SketchPrs*>(m_transientPrs.get())->cursor.size(); }
 
@@ -1934,7 +2145,7 @@ const std::vector<std::vector<std::pair<double, double>>>& SketchEditor::textPre
   try {
     if (text.isEmpty() || text.size() > 512) return m_textPreview;
     std::vector<ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const double height = ParamTable(defs, m_doc->scene.units).length(option("height", "10 mm").toStdString());
     if (!(height > 0)) return m_textPreview;
     if (style == "stroke" || style == "block") {  // the built-in font's strokes (cap height 1), as createText lays them out
@@ -1965,6 +2176,36 @@ void SketchEditor::pixelAxes(double& rx, double& ry, double& ux, double& uy) con
   double u0, v0, u1, v1, u2, v2;
   if (m_viewport->planePoint(c, m_frame, u0, v0) && m_viewport->planePoint(c + QPointF(100, 0), m_frame, u1, v1) && m_viewport->planePoint(c + QPointF(0, -100), m_frame, u2, v2))
     rx = (u1 - u0) / 100, ry = (v1 - v0) / 100, ux = (u2 - u0) / 100, uy = (v2 - v0) / 100;  // 100 px apart: planePoint takes whole device pixels
+}
+
+// The selection window (a press on nothing in Select and the tools that pick curves): a box or a lasso as the panel says.
+void SketchEditor::startWindow(double u, double v) {
+  m_boxSelecting = true;
+  m_dragU = m_boxU = u;
+  m_dragV = m_boxV = v;
+  m_lassoing = selectShape() == "lasso";
+  m_lassoSide = 0;
+  m_lassoPath.clear();
+  if (m_lassoing) m_lassoPath.push_back({u, v});
+}
+
+QString SketchEditor::selectShape() const {
+  return option("selectShape", QSettings().value("sketch/selectShape", "box").toString()) == "lasso" ? "lasso" : "box";
+}
+
+// d = a R + b U, R and U one screen pixel right and up in sketch coordinates: a is the screen dx. Read on screen, so a
+// sketch seen from behind (its u axis to the left) keeps the rule: rightwards is a window.
+double SketchEditor::screenDx(double du, double dv) const {
+  double rx = 1, ry = 0, ux = 0, uy = 1;
+  pixelAxes(rx, ry, ux, uy);
+  const double det = rx * uy - ry * ux;
+  if (std::fabs(det) < 1e-300) return du;
+  return (du * uy - dv * ux) / det;
+}
+
+bool SketchEditor::windowCrossing() const {
+  if (m_lassoing) return m_lassoSide < 0;
+  return screenDx(m_boxU - m_dragU, m_boxV - m_dragV) < 0;
 }
 
 void SketchEditor::setShowConstraints(bool on) {
@@ -2071,12 +2312,22 @@ void SketchEditor::updateTransient() {
     }
   }
   if(m_boxSelecting) {
-    const QColor color=m_boxU<m_dragU?t.green:t.sel;
-    auto& lines=m_boxU<m_dragU?d.dashed:d.thin;
+    // Crossing (dragged leftwards on screen): green and dashed; window: the selection colour, solid.
+    const bool crossing=windowCrossing();
+    const QColor color=crossing?t.green:t.sel;
+    auto& lines=crossing?d.dashed:d.thin;
+    if(m_lassoing) {
+      for(size_t i=1;i<m_lassoPath.size();++i)lines.push_back({W(m_lassoPath[i-1].first,m_lassoPath[i-1].second),W(m_lassoPath[i].first,m_lassoPath[i].second),color});
+      if(!m_lassoPath.empty()) {
+        lines.push_back({W(m_lassoPath.back().first,m_lassoPath.back().second),W(m_boxU,m_boxV),color});
+        lines.push_back({W(m_boxU,m_boxV),W(m_dragU,m_dragV),color});  // closed back to the start, as it will select
+      }
+    } else {
     lines.push_back({W(m_dragU,m_dragV),W(m_boxU,m_dragV),color});
     lines.push_back({W(m_boxU,m_dragV),W(m_boxU,m_boxV),color});
     lines.push_back({W(m_boxU,m_boxV),W(m_dragU,m_boxV),color});
     lines.push_back({W(m_dragU,m_boxV),W(m_dragU,m_dragV),color});
+    }
   }
   // A grid node a dragged point snapped to: the grid marker.
   if(m_dragging && m_dragMoved && m_dragGrid)mark(m_dragGridU,m_dragGridV,snapmarkers::marker(snapmarkers::Marker::Grid),0,0,t.green);
@@ -2219,7 +2470,7 @@ void SketchEditor::updateTransient() {
       double width = 0;
       try {
         std::vector<ParamDef> defs;
-        for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+        defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
         width = ParamTable(defs, m_doc->scene.units).length(option("imageWidth", "100 mm").toStdString());
       } catch (const std::exception&) {
       }

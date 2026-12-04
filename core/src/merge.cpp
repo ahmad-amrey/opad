@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -587,6 +589,15 @@ std::vector<json> merge_numbers(const Version& vb, const Version& vo, const Vers
   for (auto& [n, e] : merged) out.push_back(std::move(e));
   return out;
 }
+// str(uuid.UUID(hex=sha256(text)[:32], version=4)), as the Python driver names the records it writes.
+std::string digest_uuid(const std::string& text) {
+  std::string hex = sha256_hex(text).substr(0, 32);
+  hex[12] = '4';
+  const int variant = hex[16] >= 'a' ? hex[16] - 'a' + 10 : hex[16] - '0';
+  hex[16] = "89ab"[variant & 3];
+  return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" + hex.substr(20);
+}
+
 // The edit the merge writes for a parts list whose numbers both sides settled (none when theirs' last edit says it all):
 // its id is made of the list's and the edits' ids, as the Python driver makes it (a version 4 UUID from their SHA-256).
 std::string numbers_record(const Version& vb, const Version& vo, const Version& vt, const std::string& target) {
@@ -610,15 +621,299 @@ std::string numbers_record(const Version& vb, const Version& vo, const Version& 
   std::sort(ids.begin(), ids.end());
   std::string joined = target;
   for (const auto& id : ids) joined += "|" + id;
-  std::string hex = sha256_hex(joined).substr(0, 32);
   if (!any) throw Error("max() iterable argument is empty");
-  hex[12] = '4';
-  const int variant = hex[16] >= 'a' ? hex[16] - 'a' + 10 : hex[16] - '0';
-  hex[16] = "89ab"[variant & 3];
-  const std::string id = hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" + hex.substr(20);
+  const std::string id = digest_uuid(joined);
   json list = json::array();
   for (const auto& e : numbers) list.push_back(e);
   return json{{"op", "edit"}, {"id", id}, {"ts", ts}, {"by", "merge"}, {"target", target}, {"set", {{"numbers", std::move(list)}}}}.dump();
+}
+
+// ---- sketch dimension numbers (d<N>, document-wide) both sides gave to new dimensions: opad_merge.py's
+// renumber_dimensions, rule for rule. Ours keep theirs; theirs' take the next free numbers, and an edit per sketch, feature
+// or parameter of theirs (after the merged log) renumbers its dimensions and rewrites the expressions naming them.
+bool dim_ident(unsigned char c) { return c < 128 && (std::isalnum(c) || c == '_'); }
+struct DimToken {
+  size_t start, end;
+  long long number;
+};
+std::vector<DimToken> dimension_tokens(const std::string& t) {
+  std::vector<DimToken> out;
+  const size_t n = t.size();
+  size_t i = 0;
+  while (i < n) {
+    if (t[i] != 'd' || (i > 0 && (dim_ident(t[i - 1]) || t[i - 1] == '.'))) {
+      ++i;
+      continue;
+    }
+    size_t j = i + 1;
+    while (j < n && t[j] >= '0' && t[j] <= '9') ++j;
+    if (j == i + 1 || (j < n && dim_ident(t[j])) || t[i + 1] == '0' || j - i > 10) {
+      i = std::max(j, i + 1);
+      continue;
+    }
+    const long long number = std::stoll(t.substr(i + 1, j - i - 1));
+    if (number <= 2000000000) out.push_back({i, j, number});
+    i = j;
+  }
+  return out;
+}
+bool looks_like_reference(const std::string& t) {
+  auto hex = [&](size_t from, size_t count) {
+    for (size_t k = from; k < from + count; ++k)
+      if (!std::isxdigit(static_cast<unsigned char>(t[k]))) return false;
+    return true;
+  };
+  for (size_t i = 0; i + 13 < t.size(); ++i)
+    if (hex(i, 8) && t[i + 8] == '-' && hex(i + 9, 4) && t[i + 13] == '-') return true;
+  return false;
+}
+using DimRenames = std::map<long long, long long>;
+std::string rename_dimensions(const std::string& t, const DimRenames& renames) {
+  if (renames.empty() || looks_like_reference(t)) return t;
+  std::string out;
+  size_t last = 0;
+  for (const auto& tok : dimension_tokens(t)) {
+    const auto it = renames.find(tok.number);
+    if (it == renames.end()) continue;
+    out += t.substr(last, tok.start - last) + "d" + std::to_string(it->second);
+    last = tok.end;
+  }
+  return out + t.substr(last);
+}
+json rename_strings(const json& v, const DimRenames& renames) {
+  if (v.is_string()) return rename_dimensions(v.get<std::string>(), renames);
+  if (v.is_array()) {
+    json out = json::array();
+    for (const auto& x : v) out.push_back(rename_strings(x, renames));
+    return out;
+  }
+  if (v.is_object()) {
+    json out = json::object();
+    for (const auto& [k, x] : v.items()) out[k] = rename_strings(x, renames);
+    return out;
+  }
+  return v;
+}
+void named_numbers(const json& v, std::set<long long>& out) {
+  if (v.is_string()) {
+    if (!looks_like_reference(v.get<std::string>()))
+      for (const auto& tok : dimension_tokens(v.get<std::string>())) out.insert(tok.number);
+  } else if (v.is_array()) {
+    for (const auto& x : v) named_numbers(x, out);
+  } else if (v.is_object()) {
+    for (const auto& [k, x] : v.items())
+      if (k != "images") named_numbers(x, out);
+  }
+}
+bool dimension_rec(const json& rec) {
+  static const std::set<std::string> types = {"distance", "hdistance", "vdistance", "radius", "diameter", "angle", "arc_length", "offset", "major_radius", "minor_radius"};
+  if (!rec.is_object()) return false;
+  if (const auto d = rec.find("deleted"); d != rec.end() && py_truthy(*d)) return false;
+  const auto t = rec.find("type");
+  return t != rec.end() && t->is_string() && types.count(t->get<std::string>());
+}
+long long rec_num(const json& rec) {
+  const auto n = rec.find("num");
+  return n != rec.end() && n->is_number_integer() && n->get<long long>() > 0 ? n->get<long long>() : 0;
+}
+long long rec_id(const json& rec) {
+  const auto n = rec.find("id");
+  return n != rec.end() && n->is_number_integer() ? n->get<long long>() : 0;
+}
+template <class F> void geometry_lists(const json& g, F f) {
+  if (!g.is_object()) return;
+  for (const char* key : {"constraints", "more_constraints"})
+    if (const auto it = g.find(key); it != g.end() && it->is_array()) f(*it);
+}
+// (sketch, record) of each dimension record an op writes.
+template <class F> void dimension_records(const json& op, F f) {
+  std::vector<std::pair<std::string, const json*>> geometries;
+  const std::string kind = op.contains("op") && op["op"].is_string() ? op["op"].get<std::string>() : "";
+  const std::string id = op.contains("id") && op["id"].is_string() ? op["id"].get<std::string>() : "";
+  if (kind == "sketch") {
+    if (op.contains("geometry")) geometries.emplace_back(id, &op["geometry"]);
+    if (op.contains("result") && op["result"].is_object() && op["result"].contains("geometry")) geometries.emplace_back(id, &op["result"]["geometry"]);
+  } else if (kind == "edit" && op.contains("set") && op["set"].is_object()) {
+    const std::string target = op.contains("target") && op["target"].is_string() ? op["target"].get<std::string>() : "";
+    for (const char* key : {"geometry", "geometry_delta"})
+      if (op["set"].contains(key)) geometries.emplace_back(target, &op["set"][key]);
+  } else if (kind == "regen" && op.contains("results") && op["results"].is_object()) {
+    for (const auto& [target, result] : op["results"].items())
+      if (result.is_object() && result.contains("geometry")) geometries.emplace_back(target, &result["geometry"]);
+  }
+  for (const auto& [sketch, g] : geometries)
+    geometry_lists(*g, [&](const json& list) {
+      for (const auto& rec : list)
+        if (dimension_rec(rec)) f(sketch, rec);
+    });
+}
+json set_rec_num(const json& rec, long long num) {
+  json out = rec;
+  if (out.contains("num")) {
+    out["num"] = num;
+    return out;
+  }
+  out = json::object();
+  bool placed = false;
+  for (const auto& [k, v] : rec.items()) {
+    if (k == "value" && !placed) {
+      out["num"] = num;
+      placed = true;
+    }
+    out[k] = v;
+  }
+  if (!placed) out["num"] = num;
+  return out;
+}
+// A sketch's constraint records as a version's log leaves them: by id, and the more_constraints list.
+void sketch_state(const Version& v, const std::string& target, std::map<long long, json>& records, json& more) {
+  auto reset = [&](const json& g, const json* given) {
+    records.clear();
+    if (g.is_object() && g.contains("constraints") && g["constraints"].is_array())
+      for (const auto& r : g["constraints"])
+        if (r.is_object()) records[rec_id(r)] = r;
+    const json* source = g.is_object() && g.contains("more_constraints") ? &g : given;
+    more = source && source->is_object() && source->contains("more_constraints") && (*source)["more_constraints"].is_array() ? (*source)["more_constraints"] : json::array();
+  };
+  for (const auto& r : v.ops) {
+    const json& op = r.data;
+    const std::string kind = op.contains("op") && op["op"].is_string() ? op["op"].get<std::string>() : "";
+    if (r.id == target && kind == "sketch") {
+      static const json none;
+      const json& given = op.contains("geometry") ? op["geometry"] : none;
+      if (op.contains("result") && op["result"].is_object() && op["result"].contains("geometry") && op["result"]["geometry"].is_object())
+        reset(op["result"]["geometry"], &given);
+      else
+        reset(given, nullptr);
+    } else if (kind == "edit" && op.contains("target") && op["target"] == target && op.contains("set") && op["set"].is_object()) {
+      const json& set = op["set"];
+      if (set.contains("geometry")) reset(set["geometry"], nullptr);
+      if (set.contains("geometry_delta") && set["geometry_delta"].is_object()) {
+        const json& delta = set["geometry_delta"];
+        if (delta.contains("constraints") && delta["constraints"].is_array())
+          for (const auto& rec : delta["constraints"]) {
+            if (!rec.is_object()) continue;
+            if (rec.contains("deleted") && py_truthy(rec["deleted"])) records.erase(rec_id(rec));
+            else records[rec_id(rec)] = rec;
+          }
+        if (delta.contains("more_constraints") && delta["more_constraints"].is_array()) more = delta["more_constraints"];
+      }
+    } else if (kind == "regen" && op.contains("results") && op["results"].is_object() && op["results"].contains(target)) {
+      const json& result = op["results"][target];
+      if (result.is_object() && result.contains("geometry") && result["geometry"].is_object()) {
+        const json kept = {{"more_constraints", more}};
+        reset(result["geometry"], &kept);
+      }
+    }
+  }
+}
+// A feature's or parameter's fields as a version's log leaves them (an edit's null removes one).
+json latest_fields(const Version& v, const std::string& target, const std::vector<std::string>& keys) {
+  json fields = json::object();
+  for (const auto& r : v.ops) {
+    const json& op = r.data;
+    if (r.id == target) {
+      fields = json::object();
+      for (const auto& k : keys)
+        if (op.contains(k)) fields[k] = op[k];
+    } else if (op.contains("op") && op["op"] == "edit" && op.contains("target") && op["target"] == target && op.contains("set") && op["set"].is_object()) {
+      for (const auto& k : keys)
+        if (op["set"].contains(k)) {
+          if (op["set"][k].is_null()) fields.erase(k);
+          else fields[k] = op["set"][k];
+        }
+    }
+  }
+  return fields;
+}
+std::vector<std::string> renumber_dimensions(const Version& vb, const Version& vo, const Version& vt) {
+  using Key = std::pair<std::string, long long>;
+  auto new_numbers = [&](const Version& side, const Version& other) {
+    std::map<long long, std::set<Key>> numbers;
+    for (const auto& r : side.ops) {
+      if (vb.at.count(r.id) || other.at.count(r.id)) continue;
+      dimension_records(r.data, [&](const std::string& sketch, const json& rec) {
+        if (const long long n = rec_num(rec)) numbers[n].insert({sketch, rec_id(rec)});
+      });
+    }
+    return numbers;
+  };
+  const auto mine = new_numbers(vo, vt), yours = new_numbers(vt, vo);
+  std::vector<long long> collided;
+  for (const auto& [n, owners] : yours)
+    if (const auto it = mine.find(n); it != mine.end() && it->second != owners) collided.push_back(n);
+  if (collided.empty()) return {};
+  long long top = 0;
+  std::set<long long> named;
+  for (const Version* v : {&vb, &vo, &vt})
+    for (const auto& r : v->ops) {
+      dimension_records(r.data, [&](const std::string&, const json& rec) { top = std::max(top, rec_num(rec)); });
+      named_numbers(r.data, named);
+    }
+  if (!named.empty()) top = std::max(top, *named.rbegin());
+  DimRenames renames;
+  std::map<Key, long long> owners;
+  for (const long long n : collided) {
+    renames[n] = ++top;
+    for (const auto& owner : yours.at(n))
+      if (!mine.at(n).count(owner)) owners[owner] = top;
+  }
+  std::vector<std::string> theirs_new, targets, ids;
+  std::string ts;
+  bool any_ts = false;
+  for (const auto& r : vt.ops) {
+    if (vb.at.count(r.id) || vo.at.count(r.id)) continue;
+    theirs_new.push_back(r.id);
+    const std::string t = r.data.contains("ts") ? py_str(r.data["ts"]) : std::string();
+    if (!any_ts || t > ts) ts = t;
+    any_ts = true;
+    const std::string kind = r.data.contains("op") && r.data["op"].is_string() ? r.data["op"].get<std::string>() : "";
+    std::string target;
+    if (kind == "sketch" || kind == "feature" || kind == "param") target = r.id;
+    else if (kind == "edit" && r.data.contains("target") && r.data["target"].is_string()) target = r.data["target"].get<std::string>();
+    if (!target.empty() && std::find(targets.begin(), targets.end(), target) == targets.end() && vt.at.count(target)) targets.push_back(target);
+  }
+  ids = theirs_new;
+  std::sort(ids.begin(), ids.end());
+  std::vector<std::string> out;
+  for (const auto& target : targets) {
+    const json& record = vt.ops[vt.at.at(target)].data;
+    const std::string kind = record.contains("op") && record["op"].is_string() ? record["op"].get<std::string>() : "";
+    json change = json::object();
+    if (kind == "sketch") {
+      std::map<long long, json> records;
+      json more;
+      sketch_state(vt, target, records, more);
+      auto renumbered = [&](const json& rec) {
+        json r = rec;
+        if (dimension_rec(r))
+          if (const auto it = owners.find({target, rec_id(r)}); it != owners.end()) r = set_rec_num(r, it->second);
+        if (r.contains("expr") && r["expr"].is_string()) r["expr"] = rename_dimensions(r["expr"].get<std::string>(), renames);
+        return r;
+      };
+      json changed = json::array(), delta = json::object();
+      for (const auto& [id, rec] : records)
+        if (json now = renumbered(rec); !py_equal(now, rec)) changed.push_back(std::move(now));
+      if (!changed.empty()) delta["constraints"] = std::move(changed);
+      json now = json::array();
+      for (const auto& rec : more) now.push_back(rec.is_object() ? renumbered(rec) : rec);
+      if (!py_equal(now, more)) delta["more_constraints"] = std::move(now);
+      if (!delta.empty()) change["geometry_delta"] = std::move(delta);
+    } else if (kind == "feature") {
+      const json fields = latest_fields(vt, target, {"inputs", "suppress_if"});  // kept: items() of a temporary dangles
+      for (const auto& [k, value] : fields.items())
+        if (json now = rename_strings(value, renames); !py_equal(now, value)) change[k] = std::move(now);
+    } else if (kind == "param") {
+      const json fields = latest_fields(vt, target, {"expr"});
+      if (fields.contains("expr") && fields["expr"].is_string())
+        if (const std::string now = rename_dimensions(fields["expr"].get<std::string>(), renames); now != fields["expr"].get<std::string>()) change["expr"] = now;
+    }
+    if (change.empty()) continue;
+    std::string text = "dimensions|" + target;
+    for (const auto& id : ids) text += "|" + id;
+    out.push_back(json{{"op", "edit"}, {"id", digest_uuid(text)}, {"ts", ts}, {"by", "merge"}, {"target", target}, {"set", std::move(change)}}.dump());
+  }
+  return out;
 }
 
 void write_merge(const std::filesystem::path& p, const FileMerge& m) {  // as write_text_file: a whole new file or none
@@ -742,6 +1037,7 @@ FileMerge merge_files(std::string base, std::string ours, std::string theirs, bo
     for (const auto& target : settled)
       if (std::string record = keep_conflicts ? std::move(records[target]) : numbers_record(vb, vo, vt, target); !record.empty())
         synthesized.push_back(std::make_shared<const std::string>(std::move(record)));
+    for (auto& record : renumber_dimensions(vb, vo, vt)) synthesized.push_back(std::make_shared<const std::string>(std::move(record)));
     std::vector<const Record*> merged;
     merged.reserve(vo.ops.size() + vt.ops.size());
     for (const auto& r : vo.ops)

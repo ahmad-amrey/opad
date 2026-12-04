@@ -64,8 +64,8 @@ void AgentBridge::bench(){
       }
       else if(action=="delay")m_benchDelay=std::clamp(data.value("ms",0),0,5000);
       else if(action=="settings"){
-        // tab: 0 Access and activity, 1 Client setup (as before), 2 Connect an AI client.
-        const auto tab=data.value("tab",0);settings(tab==1?2:tab==2?0:1);
+        // tab: 2 the main screen (Connect), 0 and 1 its Details page (who is connected, the setup to copy).
+        const auto tab=data.value("tab",0);settings(tab==2?0:1);
         QTimer::singleShot(300,this,[this,directory,tab]{for(auto* dialog:m_window->findChildren<QDialog*>("agentSettings")){dialog->grab().save(directory+(tab==1?"/settings-client.png":tab==2?"/settings-connect.png":"/settings.png"));dialog->close();}});
       }
       else if(action=="new")m_doc->newDocument();
@@ -87,7 +87,7 @@ void AgentBridge::bench(){
       else if(action=="cancel_edit"){if(m_design->sketchActive())m_design->cancelSketch();else m_design->escape();}
       else if(action=="quit"){stop();QTimer::singleShot(0,this,[]{QCoreApplication::exit(0);});}
       else throw opad::Error("Unknown bench action");
-      if(result.is_null())result={{"ok",true},{"revision",m_doc->revision}};
+      if(result.is_null())result={{"ok",true},{"revision",m_doc->contentRevision}};
     }catch(const std::exception& e){result={{"error",e.what()}};}
     QSaveFile output(directory+"/result.json");if(output.open(QIODevice::WriteOnly)){output.write(QByteArray::fromStdString(result.dump()));output.commit();}
     publish();

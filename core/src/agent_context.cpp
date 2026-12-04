@@ -1,18 +1,24 @@
 #include "opad/agent.hpp"
 #include "opad/assets.hpp"
 #include "opad/checks.hpp"
+#include "opad/deviation.hpp"
 #include "opad/geometry.hpp"
 #include "opad/inspect.hpp"
 #include "opad/mass.hpp"
+#include "opad/mesh_edit.hpp"
 #include "opad/recognize.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/feature.hpp"
 #include "opad/design/provenance.hpp"
 #include "opad/design/sketch_geom.hpp"
 #include "opad/design/sketch_modify.hpp"
 #include "opad/design/sketch_reference.hpp"
 #include <BRepCheck_Analyzer.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <set>
 #include <map>
@@ -70,7 +76,8 @@ json context(const Document& doc,const Scene& scene,const json& args) {
 json sketch_details(const Document&,const Scene& scene,const json& args) {
   const auto* sk=scene.sketch(args.at("sketch").get<std::string>());if(!sk)throw Error("Sketch no longer exists. Request context section sketches.");
   const auto section=args.value("section","summary");if(section=="summary")return sketch_summary(*sk);
-  if(section=="constraints" && sk->geometry.contains("more_constraints"))return slice(design::constraint_records(sk->geometry),args);  // both lists (Sketch::to_json)
+  // Both lists (Sketch::to_json); each dimension with its document-wide name (d7), which any numeric input can use.
+  if(section=="constraints")return slice(design::named_constraint_records(design::constraint_records(sk->geometry)),args);
   if(section=="points" || section=="entities" || section=="constraints")return sk->geometry.contains(section)?slice(sk->geometry.at(section),args):slice(json::array(),args);
   if(section=="profiles") {
     const auto geometry=design::Sketch::from_json(sk->geometry);auto regions=design::sketch_regions(geometry,sk->frame);design::identify_regions(geometry,regions,sk->frame);
@@ -135,26 +142,56 @@ json query_entities(const Document& doc,const Scene& scene,const json& args,cons
   const auto refKind=kind=="face"?Ref::Kind::Face:kind=="vertex"?Ref::Kind::Vertex:Ref::Kind::Edge;
   const auto shape=node_world_shape(doc,scene,body);const int entities=subshape_count(shape,refKind);
   if(entities>10000)throw Error("Body exceeds query budget of 10000 entities");
-  const auto [recognition,filters]=split_recognized(args.value("filters",json::object()));
+  const auto [recognition,given]=split_recognized(args.value("filters",json::object()));
+  // Expressions in the filters ("height", "w / 2") as the design reads them, so the rule it hands back means the same.
+  const json filters=design::evaluate_rule_filters(design::scene_parameters(scene,{},"mm"),given);
+  if(filters.contains("loop") && refKind!=Ref::Kind::Edge)throw Error("a \"loop\" filter picks edges: give kind \"edge\"");
+  if(filters.contains("of_face") && refKind!=Ref::Kind::Edge)throw Error("an \"of_face\" filter picks edges: give kind \"edge\"");
   const double tolerance=args.value("tolerance_mm",1e-5);
+  const std::string detailMode=args.value("detail","full");
+  if(detailMode!="full" && detailMode!="compact")throw Error("detail is \"full\" (every field and a reference token per item, the default) or \"compact\"");
+  const bool compact=detailMode=="compact";
   std::vector<int> recognized;  // TODO 11 UI-97: {"recognized":"hole","diameter":6} narrows the scan to those groups' faces
   if(!recognition.is_null()){if(refKind!=Ref::Kind::Face)throw Error("a \"recognized\" filter picks faces: give kind \"face\"");recognized=recognized_faces(shape,recognition,tolerance,cancelled);}
   if(filters.contains("radius_min") && filters.contains("radius_max") && filters["radius_min"].get<double>()>filters["radius_max"].get<double>())throw Error("radius_min exceeds radius_max");
   auto axis=[](const std::string& a){return a=="x"?0:a=="y"?1:2;};
-  if(filters.contains("bounds"))for(int i=0;i<3;++i)if(filters["bounds"]["min"][i].get<double>()>filters["bounds"]["max"][i].get<double>())throw Error("Invalid bounding region");
+  if(filters.contains("bounds"))for(int i=0;i<3;++i){const json& lo=filters["bounds"]["min"][i];const json& hi=filters["bounds"]["max"][i];if(!lo.is_null() && !hi.is_null() && lo.get<double>()>hi.get<double>())throw Error("Invalid bounding region");}
+  // What the filters measure beyond inspect_ref's details: an edge's loop (inner: on a hole of a face), of_face.
+  const auto describe=filters.contains("loop") || filters.contains("of_face")?entity_describer(shape,filters,tolerance):std::function<json(const TopoDS_Shape&)>();
+  TopTools_IndexedMapOfShape subs;if(describe)TopExp::MapShapes(shape,TopAbs_EDGE,subs);
+  // compact: the ref and a few rounded numbers per item (about a tenth of the full item); the body's key and placement once,
+  // in reference, for every item (a reference token is that with the item's ref).
+  auto rounded=[](const json& v)->json{
+    if(v.is_number())return std::round(v.get<double>()*1e4)/1e4;
+    if(v.is_array()){json out=json::array();for(const auto& x:v)out.push_back(x.is_number()?json(std::round(x.get<double>()*1e4)/1e4):x);return out;}
+    return v;
+  };
+  auto brief=[&](const json& d){
+    json j={{"ref",d.value("ref","")}};
+    for(const char* key:{"curve","surface","recognized","length","area","radius","start","end","center","normal","direction","point","loop"})
+      if(d.contains(key) && !d[key].is_null() && !(d[key].is_string() && d[key].get<std::string>().empty()))j[key]=rounded(d[key]);
+    return j;
+  };
   size_t count=0;json items=json::array();
   for(int i=0;i<entities;++i){
     if(cancelled && cancelled())throw Error("cancelled");
     if(!recognition.is_null() && !std::binary_search(recognized.begin(),recognized.end(),i))continue;
     Ref ref;ref.body=body;ref.kind=refKind;ref.index=i;
     auto detail=inspect_ref(doc,scene,ref);
+    if(describe && i<subs.Extent()){const json d=describe(subs(i+1));for(const char* key:{"loop","of_face"})if(d.contains(key))detail[key]=d[key];}
     if(!entity_matches(detail,filters,tolerance))continue;  // the same filters rule selectors use (TODO 10 B7)
     if(count>=offset(args) && items.size()<limit(args)){
-      detail["reference"]=reference_token(doc,scene,ref);items.push_back(std::move(detail));
+      if(compact)items.push_back(brief(detail));
+      else {detail["reference"]=reference_token(doc,scene,ref);items.push_back(std::move(detail));}
     }
     ++count;
   }
   auto out=page(std::move(items),count,args);out["body"]=body;out["coordinates"]="world mm";out["scanned"]=entities;
+  if(compact){
+    Ref whole;whole.body=body;whole.kind=Ref::Kind::Body;
+    auto token=reference_token(doc,scene,whole);token.erase("ref");
+    out["detail"]="compact";out["reference"]=token;  // every item's token: {ref, geometry, placement}
+  }
   out["status"]=count==0?"no_match":args.value("ambiguity","all")=="unique" && count!=1?"ambiguous":"matched";
   out["selection_allowed"]=count>0 && (args.value("ambiguity","all")=="all" || count==1);
   // What it matched as a ready rule reference (mcp-eval 2026-10-06): index references broke when a parameter renumbered the
@@ -208,15 +245,81 @@ json validate_design(const Document& doc,const Scene& scene,const json& args,con
   return out;
 }
 
+namespace {
+struct GuideSection {
+  std::string id, title, text;
+};
+// The guide cut at its `##` headings (not inside code fences); the text before the first one is the overview. Ids are the
+// headings in lower case, words joined by '-': "Units and expressions" -> units-and-expressions.
+const std::vector<GuideSection>& guide_sections() {
+  static const std::vector<GuideSection> sections = [] {
+    std::vector<GuideSection> out{{"overview", "Overview", {}}};
+    const std::string& text = guide();
+    bool fence = false;
+    for (size_t at = 0; at < text.size();) {
+      const size_t end = std::min(text.find('\n', at), text.size());
+      const std::string line = text.substr(at, end - at);
+      if (line.rfind("```", 0) == 0) fence = !fence;
+      if (!fence && line.rfind("## ", 0) == 0) {
+        std::string title = line.substr(3), id;
+        for (char c : title)
+          if (std::isalnum(static_cast<unsigned char>(c))) id += char(std::tolower(static_cast<unsigned char>(c)));
+          else if (!id.empty() && id.back() != '-') id += '-';
+        while (!id.empty() && id.back() == '-') id.pop_back();
+        out.push_back({id, title, {}});
+      }
+      out.back().text += text.substr(at, std::min(end + 1, text.size()) - at);
+      at = end + 1;
+    }
+    return out;
+  }();
+  return sections;
+}
+
+std::string section_ids() {
+  std::string out;
+  for (const auto& s : guide_sections()) out += (out.empty() ? "" : ", ") + s.id;
+  return out;
+}
+}  // namespace
+
+json guide_index() {
+  json sections = json::array();
+  for (const auto& s : guide_sections())
+    if (s.id != "overview") sections.push_back({{"id", s.id}, {"title", s.title}, {"bytes", s.text.size()}});
+  return {{"sections", sections}, {"overview", guide_sections().front().text}, {"total_bytes", guide().size()},
+          {"read", "live_diagnostics guide_section=<id> (or resources/read opad://guide/agent#<id>) returns one section; "
+                   "guide_section=\"all\" or resources/read opad://guide/agent the whole guide."}};
+}
+
+json guide_section(const std::string& id) {
+  if (id == "all") return {{"id", "all"}, {"title", "OPAD agent guide"}, {"text", guide()}};
+  for (const auto& s : guide_sections())
+    if (s.id == id) return {{"id", s.id}, {"title", s.title}, {"text", s.text}};
+  throw Error("Unknown guide section " + id + "; the sections are " + section_ids() + " (or all).");
+}
+
 json resources() {
-  return {{"resources", json::array({{{"uri", "opad://guide/agent"}, {"name", "agent-guide"}, {"title", "OPAD agent guide"},
-    {"description", "Units and expressions, identifiers and body_ids per feature kind, base-plane frames, sketch geometry, profiles, references, feature conventions, new body names and batch references."},
-    {"mimeType", "text/markdown"}, {"size", guide().size()}}})}};
+  json list = json::array({{{"uri", "opad://guide/agent"}, {"name", "agent-guide"}, {"title", "OPAD agent guide"},
+    {"description", "Units and expressions, identifiers and body_ids per feature kind, base-plane frames, sketch geometry, profiles, references, feature conventions, new body names and batch references. Each section is also opad://guide/agent#<id>."},
+    {"mimeType", "text/markdown"}, {"size", guide().size()}}});
+  for (const auto& s : guide_sections())
+    list.push_back({{"uri", "opad://guide/agent#" + s.id}, {"name", "agent-guide-" + s.id}, {"title", "OPAD agent guide: " + s.title},
+                    {"mimeType", "text/markdown"}, {"size", s.text.size()}});
+  return {{"resources", list}};
 }
 
 json read_resource(const std::string& uri) {
-  if (uri != "opad://guide/agent") throw Error("Unknown resource " + uri + "; resources/list names opad://guide/agent.");
-  return {{"contents", json::array({{{"uri", uri}, {"mimeType", "text/markdown"}, {"text", guide()}}})}};
+  const std::string base = "opad://guide/agent";
+  if (uri == base) return {{"contents", json::array({{{"uri", uri}, {"mimeType", "text/markdown"}, {"text", guide()}}})}};
+  if (uri.rfind(base + "#", 0) == 0) {
+    try {
+      return {{"contents", json::array({{{"uri", uri}, {"mimeType", "text/markdown"}, {"text", guide_section(uri.substr(base.size() + 1))["text"]}}})}};
+    } catch (const Error& e) {
+      throw Error("Unknown resource " + uri + ": " + e.what());
+    }
+  }
+  throw Error("Unknown resource " + uri + "; resources/list names opad://guide/agent and its sections opad://guide/agent#<id>.");
 }
 }
 
@@ -227,18 +330,25 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
   add({"context","Bounded document summary and pages of nodes, sketches, parameters, history and errors",bounded({{"section",{{"type","string"},{"enum",{"summary","nodes","sketches","features","parameters","errors","ai_agent_notes"}},{"default","summary"}}},{"filter",{{"type","string"}}}}),false},run(agent::context));
   add({"sketch_details","Sketch geometry, constraints, degrees of freedom, profiles and connected chains in bounded pages",bounded({{"sketch",{{"type","string"}}},{"section",{{"type","string"},{"enum",{"summary","points","entities","constraints","profiles","chain"}},{"default","summary"}}},{"entity",{{"type","integer"}}}}),false},run(agent::sketch_details));
   const json number={{"type","number"}},axis={{"type","string"},{"enum",{"x","y","z"}}};
-  const json vector={{"type","array"},{"items",number},{"minItems",3},{"maxItems",3}};
-  const json filters={{"type","object"},{"additionalProperties",false},{"properties",{
+  // Lengths may be expressions of the document's parameters ("height", "w / 2 + 1 mm"): a rule follows them.
+  const json length={{"type",{"number","string"}}},area={{"type",{"number","string"}}};
+  const json corner={{"type","array"},{"items",{{"type",{"number","string","null"}}}},{"minItems",3},{"maxItems",3}};
+  json filters={{"type","object"},{"additionalProperties",false},{"properties",{
     {"curve",{{"type","string"},{"enum",{"line","circle","ellipse","hyperbola","parabola","bezier","bspline","offset","other"}}}},
     {"surface",{{"type","string"},{"enum",{"plane","cylinder","cone","sphere","torus","bezier","bspline","revolution","extrusion","offset","other"}}}},
     {"parallel_to",axis},{"normal",{{"type","string"},{"enum",{"+x","-x","+y","-y","+z","-z"}}}},
-    {"radius_min",{{"type","number"},{"minimum",0}}},{"radius_max",{{"type","number"},{"minimum",0}}},
-    {"at_plane",{{"type","object"},{"additionalProperties",false},{"properties",{{"axis",axis},{"value",number}}},{"required",{"axis","value"}}}},
-    {"bounds",{{"type","object"},{"additionalProperties",false},{"properties",{{"min",vector},{"max",vector}}},{"required",{"min","max"}}}}
+    {"radius_min",length},{"radius_max",length},{"length_min",length},{"length_max",length},{"area_min",area},{"area_max",area},
+    {"at_plane",{{"type","object"},{"additionalProperties",false},{"properties",{{"axis",axis},{"value",length}}},{"required",{"axis","value"}}}},
+    {"bounds",{{"type","object"},{"additionalProperties",false},{"properties",{{"min",corner},{"max",corner}}},{"required",{"min","max"}}}},
+    {"bounds_mode",{{"type","string"},{"enum",{"inside","intersects","outside"}},{"default","inside"}}},
+    {"loop",{{"type","string"},{"enum",{"inner","outer"}}}},
+    {"of_face",{{"type",{"integer","object"}},{"description","Edges of these faces (index or face filters); loop is then theirs"}}}
   }}};
-  add({"query_entities","Paged geometric selection with evidence and current reference tokens. Filters are ANDed in world mm. at_plane selects entities whose entire bounding box lies on an axis-aligned plane; parallel_to matches straight edges; bounds requires full containment. unique ambiguity mode never silently chooses among matches. Rerun after regeneration.",bounded({
+  filters["properties"]["bounds_mode"]["enum"].push_back("not_inside");
+  add({"query_entities","Paged geometric selection with evidence and current reference tokens. Filters are ANDed in world mm. at_plane selects entities whose entire bounding box lies on an axis-aligned plane; parallel_to matches straight edges; bounds requires full containment (bounds_mode: intersects, outside = wholly out, not_inside = partly out; null = open side); loop inner: edges on a hole of a face; of_face + loop outer: a face's outer edges. detail compact: ref and a few numbers per item. Lengths may be parameter expressions. unique ambiguity mode never silently chooses among matches. Rerun after regeneration.",bounded({
     {"body",{{"type","string"}}},{"kind",{{"type","string"},{"enum",{"edge","face","vertex"}},{"default","edge"}}},{"filters",filters},
-    {"ambiguity",{{"type","string"},{"enum",{"all","unique"}},{"default","all"}}},{"tolerance_mm",{{"type","number"},{"minimum",1e-7},{"maximum",1},{"default",1e-5}}}
+    {"ambiguity",{{"type","string"},{"enum",{"all","unique"}},{"default","all"}}},{"tolerance_mm",{{"type","number"},{"minimum",1e-7},{"maximum",1},{"default",1e-5}}},
+    {"detail",{{"type","string"},{"enum",{"full","compact"}},{"default","full"}}}
   }),false},run([](const Document& d,const Scene& s,const json& a){return agent::query_entities(d,s,a);}));
   add({"entity_details","Exact geometry and paged adjacency with a checked reference token",bounded({{"ref",{{"type",{"string","object"}}}},{"feature",{{"type","string"}}}}),false},run([](const Document& d,const Scene& s,const json& a){return agent::entity_details(d,s,a);}));
   add({"resolve_reference","Check a reference token, optionally remap only a unique proven geometric match",{{"doc",{{"type","string"}}},{"reference",{{"type","object"},{"required",{"document","ref"}}}},{"remap",{{"type","boolean"},{"default",false}}}},false},run([](const Document& d,const Scene& s,const json& a){return agent::resolve_reference(d,s,a.at("reference"),a.value("remap",false));}));
@@ -253,14 +363,30 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
   group["description"]="Body or component ids; a component stands for all its bodies.";
   add({"clearance","Read-only clearance between two groups (a, b): the smallest distance (min_distance_mm, closest pair and points) and, worst first and paged, the pairs across that intersect (overlap volume and box), touch (0 mm, no volume) or come closer than clearance_mm; status intersecting|touching|too_close|clear. Bodies of linked files not loaded are listed in not_loaded.",
     bounded({{"a",group},{"b",group},{"clearance_mm",{{"type","number"},{"minimum",0},{"default",0}}}}),false},run([](const Document& d,const Scene& s,const json& a){return check_clearance(d,s,a);}));
+  // A scan against the CAD rebuilt from it, a printed part against its design, two revisions (deviation.hpp; the guide's
+  // "Checking the result" says the rest, the schema stays short: tools/list is measured in test_agent).
+  const json region={{"type",{"array","object"}},{"description","Faces of from (\"<body>/face/<n>\") or a world box {min, max}"}};
+  add({"deviation","Read-only: signed mm from sampled points of from (scan or solid) to the nearest point of to (+ outside = material added, - inside = missing): stats, histogram, clustered worst spots, sampling. both_ways adds reverse; max_distance ignores far points; sample caps points; align best-fits from first and reports the motion without moving it.",
+    {{"doc",{{"type","string"}}},{"from",group},{"to",group},{"tolerance",{{"type","number"},{"minimum",0},{"default",0.1}}},{"both_ways",{{"type","boolean"}}},
+     {"max_distance",{{"type","number"},{"minimum",0}}},{"region",region},{"sample",{{"type","integer"},{"minimum",100},{"default",500000}}},{"worst",{{"type","integer"},{"minimum",0},{"default",8}}},
+     {"bins",{{"type","integer"},{"minimum",2}}},{"range",{{"type","number"},{"minimum",0}}},{"align",{{"type","boolean"}}},{"exact",{{"type","boolean"}}}},false},
+    run([](const Document& d,const Scene& s,const json& a){return deviation::command(d,s,a);}));
+  // Mesh bodies for printing (opad/mesh_edit.hpp): what keeps each from printing; the fixes are features (mesh_repair ...).
+  add({"mesh_check","Read-only printability of mesh bodies (default: every mesh): per body open edges, holes, non-manifold and flipped edges, degenerate and duplicate triangles, self-intersections (up to limit), shells, volume, closed, printable. Fix: feature mesh_repair.",
+    {{"doc",{{"type","string"}}},{"bodies",group},{"self_intersections",{{"type","boolean"},{"default",true}}},{"limit",{{"type","integer"},{"minimum",1},{"default",1000}}}},false},
+    run([](const Document& d,const Scene& s,const json& a){return meshops::check_command(d,s,a);}));
+  // Fitted references (design/fit_refs.cpp): what a scan has instead of exact faces and edges, fitted on the worker that
+  // runs the command, so an agent needs no offline maths to align a mesh.
+  add({"fit_reference","Fit a plane, line or axis to a mesh body (a scan or STL has no exact face or edge) or to points. ref {fit: {body, seed (triangle index as in body/face/N), tolerance (deg)} | {body, triangles: [N | [first, last]]} | {points: [[x,y,z] | vertex refs]} | {of: intersection, planes: [p, p]}; of: plane, normal, cylinder, wall, line, auto, scan_axes}; as plane|axis. Returns the ref with its result (pass it to plane/axis inputs as it is: no refit), world (now, mm) and quality (rms_mm, used/total, grade good|fair|poor: poor = not that shape, e.g. a curved region as a plane).",
+    {{"doc",{{"type","string"}}},{"ref",{{"type","object"},{"required",{"fit"}}}},{"as",{{"type","string"},{"enum",{"plane","axis"}},{"default","plane"}}}},false},
+    run([](const Document& d,const Scene& s,const json& a){return design::fit_reference(d,s,a.at("ref"),a.value("as",std::string("plane")));}));
+  add({"scan_axes","Candidates for standing a mesh or point cloud (a scan) on the main axes: bases (method flats: from the normals; plane: the dominant plane by position; pca: principal directions) with quality, outline (size_mm, turn_deg) and X turns (x outline: the outline rectangle's long side; walls). align_inputs stands it on XY with base 0, turn 0, centred; change from_plane.fit.base / turn, flip to turn it over.",
+    {{"doc",{{"type","string"}}},{"body",{{"type","string"}}},{"x",{{"type","string"},{"enum",{"outline","walls"}},{"default","outline"}}}},false},
+    run([](const Document& d,const Scene& s,const json& a){return design::scan_axes_report(d,s,a.at("body").get<std::string>(),{},a.value("x",std::string("outline")));}));
   add({"feature_schema","Input schema, defaults and an example for one supported feature kind",{{"kind",{{"type","string"}}}},false},[](Document*,const json& a){
     const auto kind=a.at("kind").get<std::string>();const auto schema=agent::feature_schema(kind);json example=json::object();
     for(const auto& input:design::feature_spec(kind)->inputs){
-      if(!input.show_if.empty()){
-        const auto equal=input.show_if.find('=');const auto key=input.show_if.substr(0,equal),choices=input.show_if.substr(equal+1);
-        const auto value=example.contains(key)?(example[key].is_string()?example[key].get<std::string>():example[key].dump()):std::string();
-        if(("|"+choices+"|").find("|"+value+"|")==std::string::npos)continue;
-      }
+      if(!design::input_active(input,example))continue;
       if(!input.def.is_null()){example[input.name]=input.def;continue;}
       if(input.optional)continue;
       if(input.type=="profiles")example[input.name]=json::array({{{"sketch","<sketch-id from context>"},{"at",{5,5}}}});
@@ -268,6 +394,7 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
       else if(input.type=="plane")example[input.name]={{"base","xy"}};
       else if(input.type=="path")example[input.name]={{"sketch","<sketch-id from context>"}};
       else if(input.type=="points")example[input.name]=json::array({{{"sketch","<sketch-id from context>"},{"point",1}}});
+      else if(input.type=="region")example[input.name]={{"body","<cloud-id from context>"},{"kind","region"},{"vertices",json::array({json::array({0,99})})}};  // the cloud command's region action gives one
       else example[input.name]=json::array({{{"body","<body-id from context>"},{"kind",input.type=="faces"?"face":input.type=="edges"?"edge":"body"},{"index",0}}});
       if(example[input.name].is_array())while(example[input.name].size()<size_t(input.min_count))example[input.name].push_back(example[input.name].front());
     }
@@ -279,7 +406,8 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
   editInputs["properties"]["boundary"]={{"type","integer"},{"minimum",1}};
   editInputs["properties"]["at"]={{"type","array"},{"items",{{"type","number"}}},{"minItems",2},{"maxItems",2}};
   editInputs["properties"]["source"]={{"type","object"}};editInputs["properties"]["linked"]={{"type","boolean"},{"default",true}};editInputs["properties"]["relation"]={{"type","boolean"},{"default",true}};
-  add({"sketch_tool","Modify sketch geometry with the desktop's offset (held by an editable offset dimension), transform, repair and chain algorithms. Coordinates are local mm; angle inputs accept degree expressions. project: inputs.source ({asset,kicad,node} of a KiCad board, a reference, {sketch}) as linked curves.",
+  editInputs["properties"]["axis"]={{"type","integer"},{"minimum",1}};editInputs["properties"]["result"]={{"type","string"},{"enum",{"copy","symmetric","flip"}},{"default","copy"}};
+  add({"sketch_tool","Modify sketch geometry with the desktop's offset (held by an editable offset dimension), transform, repair and chain algorithms. Coordinates are local mm; angle inputs accept degree expressions. project: inputs.source ({asset,kicad,node} of a KiCad board, a reference, {sketch}) as linked curves. mirror: about inputs.axis (a line id), else through cx,cy at half of angle; result copy, symmetric (held by constraints) or flip (moves the originals).",
     {{"doc",{{"type","string"}}},{"target",{{"type","string"}}},{"tool",{{"type","string"},{"enum",{"offset","move","copy","rotate","scale","mirror","split","extend","heal","break_intersections","chamfer","delete","project"}}}},
      {"entities",{{"type","array"},{"items",{{"type","integer"},{"minimum",1}}},{"maxItems",10000}}},{"chain",{{"type","boolean"},{"default",false}}},{"inputs",editInputs},{"by",{{"type","string"}}}},true},
     [](Document* doc,const json& a){
@@ -288,19 +416,27 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
       auto sk=design::Sketch::from_json(item->geometry);auto ids=a.value("entities",std::vector<int>{});
       for(int id:ids)if(!sk.entity(id)&&!sk.point(id)&&!sk.constraint(id))throw Error("Unknown sketch entity ID: "+std::to_string(id));
       if(a.value("chain",false))ids=design::connected_entities(sk,ids);
-      std::vector<design::ParamDef> definitions;for(const auto& p:scene.params)definitions.push_back({p.id,p.name,p.expr,p.comment});const design::ParamTable parameters(definitions,scene.units);
+      const design::ParamTable parameters=design::scene_parameters(scene,target);  // earlier sketches' dimensions too
       const auto tool=a.at("tool").get<std::string>();const auto inputs=a.value("inputs",json::object());
       auto length=[&](const char* key,double fallback){return design::eval_input(parameters,inputs.value(key,json(fallback)),design::Dim::Length);};
       auto single=[&]{if(ids.size()!=1)throw Error(tool+": select exactly one entity or point");return ids.front();};
       if(tool=="offset"){  // held by an offset relationship unless inputs.relation is false: its distance (d<id>) edits later
         const double distance=length("distance",5);const bool round=inputs.value("round",true);
-        if(inputs.value("relation",true))design::offset_relationship(sk,ids,distance,round,inputs.contains("distance")&&inputs["distance"].is_string()?inputs["distance"].get<std::string>():std::string());
-        else design::offset_entities(sk,ids,distance,round);
+        const std::string expr=inputs.contains("distance")&&inputs["distance"].is_string()?inputs["distance"].get<std::string>():std::string();
+        const auto groups=design::offset_groups(sk,ids);  // each chain of the selection offset on its own, as the desktop does
+        if(groups.empty())throw Error("select a connected curve chain first");
+        for(const auto& g:groups)if(inputs.value("relation",true))design::offset_relationship(sk,g.ids,distance,round,expr);else design::offset_entities(sk,g.ids,distance,round);
       }
-      else if(tool=="move" || tool=="copy" || tool=="rotate" || tool=="scale" || tool=="mirror") {
+      else if(tool=="mirror"){  // a plain copy unless inputs.result says symmetric or flip, as the desktop's Mirror offers
+        design::SketchTransform transform;transform.cx=length("cx",0);transform.cy=length("cy",0);transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);
+        const auto result=inputs.value("result",std::string("copy"));
+        if(result!="copy" && result!="symmetric" && result!="flip")throw Error("mirror: inputs.result is copy, symmetric or flip");
+        design::mirror_entities(sk,ids,inputs.value("axis",0),transform,result=="flip"?design::MirrorResult::Flip:result=="symmetric"?design::MirrorResult::Symmetric:design::MirrorResult::Copy);
+      }
+      else if(tool=="move" || tool=="copy" || tool=="rotate" || tool=="scale") {
         design::SketchTransform transform;transform.x=length("x",0);transform.y=length("y",0);transform.cx=length("cx",0);transform.cy=length("cy",0);
-        transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);transform.scale=design::eval_input(parameters,inputs.value("scale",json(1)),design::Dim::None);transform.mirror=tool=="mirror";
-        design::transform_entities(sk,ids,transform,tool=="copy" || tool=="mirror");
+        transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);transform.scale=design::eval_input(parameters,inputs.value("scale",json(1)),design::Dim::None);
+        design::transform_entities(sk,ids,transform,tool=="copy");
       }else if(tool=="heal"){const auto tolerance=length("tolerance",.01);design::heal_endpoints(sk,tolerance);design::heal_to_curves(sk,tolerance);}
       else if(tool=="split" || tool=="extend") {const auto at=inputs.at("at").get<std::array<double,2>>();if(tool=="split")design::split_entity(sk,single(),at[0],at[1]);else design::extend_entity(sk,single(),inputs.at("boundary").get<int>(),at[0],at[1]);}
       else if(tool=="break_intersections")design::break_intersections(sk,ids);
@@ -311,7 +447,9 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
         design::append_reference(sk,design::derive_sketch(*doc,scene,item->frame,source,"project"),source,"project",inputs.value("linked",true));
       }
       else throw Error("Unsupported sketch tool: "+tool);
-      sk.validate();return design::apply_ops(*doc,{design::make_edit_op(target,{{"geometry_delta",design::sketch_delta(item->geometry,sk.to_json())}})},a.value("by",""));
+      sk.validate();auto out=design::apply_ops(*doc,{design::make_edit_op(target,{{"geometry_delta",design::sketch_delta(item->geometry,sk.to_json())}})},a.value("by",""));
+      if(json names=design::sketch_dimension_names(*doc,target);!names.empty())out["dimension_names"]=std::move(names);
+      return out;
     });
 }
 }

@@ -1,4 +1,5 @@
 #include "opad/design/sketch_edit.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_pattern.hpp"
 #include "opad/design/sketch_modify.hpp"
 // SketchEditor, the tools: what a click means for each of them, constraints, dimensions, fillet, trim, mirror.
@@ -21,6 +22,7 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QScopeGuard>
+#include <QLabel>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QSettings>
@@ -52,7 +54,7 @@ bool plainValue(const QString& text) {
 
 ParamTable paramTable(const opad::Scene& scene) {
   std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+  defs = opad::design::scene_parameters(scene).defs();
   return ParamTable(defs,scene.units);
 }
 
@@ -67,6 +69,7 @@ double norm_angle(double a) {  // into [0, 2 pi)
 void SketchEditor::setTool(const QString& tool) {
   // The offset's arrow and value box go with the tool at once, also when a running job makes this call return early.
   if(tool!="offset")m_dimensionHandle->hide();
+  resetOffsetSides();  // a held side belongs to one use of the tool, not to the selection it had
   if(m_editJob && m_previewComputing){invalidatePreview();m_editJob->cancel();m_editJob=nullptr;m_previewComputing=false;}
   if (!m_active || m_editJob) return;
   invalidatePreview();
@@ -539,10 +542,14 @@ bool SketchEditor::keepSweep(const Snap& s, int arc, int radius, double r) {
   const auto it = s.typed.find("sweep");
   if (!radius || it == s.typed.end() || !QSettings().value("sketch/input/addDimensions", true).toBool()) return false;
   const double turn = std::fabs(it->second.first);
-  QString expr = QStringLiteral("d%1 * %2 deg").arg(radius).arg(turn * 180 / M_PI, 0, 'g', 15);
+  opad::design::number_dimensions(m_sk, m_nextDim);  // the radius just added: its document-wide name is what the sweep names
+  const SkConstraint* held = m_sk.constraint(radius);
+  if (!held) return false;
+  const QString name = dimensionName(*held);
+  QString expr = QStringLiteral("%1 * %2 deg").arg(name).arg(turn * 180 / M_PI, 0, 'g', 15);
   if (!plainValue(it->second.second) && it->second.first > 0) try {
       const Quantity q = sketch_parameters(m_sk, paramTable(m_doc->scene)).eval(it->second.second.toStdString());
-      expr = QStringLiteral("d%1 * (%2)%3").arg(radius).arg(it->second.second, q.angle ? QString() : QStringLiteral(" * 1 deg"));
+      expr = QStringLiteral("%1 * (%2)%3").arg(name).arg(it->second.second, q.angle ? QString() : QStringLiteral(" * 1 deg"));
     } catch (const std::exception&) {  // evaluated when it was typed; kept as its value
     }
   m_sk.add_constraint(CT::ArcLength, {arc}, r * turn, expr.toStdString());
@@ -648,14 +655,11 @@ void SketchEditor::constraintClick(const Hit& h) {
     // The curve under the pointer, not under the snap (a click near an end snapped onto the end point).
     const int curve = curveAtPress(false);
     if (!curve) return emit status(tr("Pick a curve: a group holds curves."));
-    std::vector<int> ids{curve};
-    if (chainOnClick())
-      for (int e : connected_entities(m_sk, {curve}))
-        if (e != curve && m_sk.entity(e)) ids.push_back(e);
-    if (std::find(m_picked.begin(), m_picked.end(), curve) != m_picked.end()) {  // picked again: dropped, with its chain
-      std::erase_if(m_picked, [&](int id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); });
+    // Picked again: that curve alone is dropped (so one can be left out of a chain), else it comes with its connected shape.
+    if (auto it = std::find(m_picked.begin(), m_picked.end(), curve); it != m_picked.end()) {
+      m_picked.erase(it);
     } else {
-      for (int e : ids)
+      for (int e : clickChain(curve))
         if (std::find(m_picked.begin(), m_picked.end(), e) == m_picked.end()) m_picked.push_back(e);
     }
     rebuild();
@@ -693,13 +697,16 @@ QString SketchEditor::option(const QString& key, const QString& fallback) const 
   return it != m_options.cend() ? *it : units::presetText(fallback);
 }
 
-QString SketchEditor::dimensionText(const SkConstraint& c) const {
+QString SketchEditor::dimensionName(const SkConstraint& c) { return QString::fromStdString(opad::design::dimension_name(c)); }  // the document-wide name
+
+bool SketchEditor::expressionDriven(const SkConstraint& c) { return !c.reference && !c.expr.empty() && !plainValue(QString::fromStdString(c.expr)); }
+
+QString SketchEditor::dimensionText(const SkConstraint& c, bool fx) const {
   // An offset's sign only says which side the kernel went: its label shows the distance.
   QString value = c.type == CT::Angle ? units::compact(units::Kind::Angle, c.value * 180.0 / M_PI) : units::compact(units::Kind::Length, c.type == CT::Offset ? std::fabs(c.value) : c.value);
-  if (c.type == CT::Radius) value = "R" + value;
+  if (c.type == CT::Radius || c.type == CT::MajorRadius || c.type == CT::MinorRadius) value = "R" + value;
   if (c.type == CT::Diameter) value = QString::fromUtf8("Ø") + value;
-  const bool plain = plainValue(QString::fromStdString(c.expr));
-  if (!c.expr.empty() && !plain) value = QStringLiteral("fx: ") + value;
+  if (fx && expressionDriven(c)) value = QStringLiteral("fx: ") + value;
   if (c.reference) value = "(" + value + ")";
   return value;
 }
@@ -782,7 +789,14 @@ void SketchEditor::dimensionClick(const Hit& h, double u, double v) {
       else if (kindOf(id) == ET::Line) { c.type = CT::Distance; c.refs = {id}; }
       else if (kindOf(id) == ET::Circle) { c.type = CT::Diameter; c.refs = {id}; }
       else if (kindOf(id) == ET::Arc) { c.type = CT::Radius; c.refs = {id}; }
-      else { m_picked.clear(); ready = false; emit status(tr("Dimension: that curve cannot be dimensioned; use its points")); }
+      else if (kindOf(id) == ET::Ellipse) {  // the half-axis nearer the click: its major or its minor radius
+        const SkEntity* e = m_sk.entity(id);
+        const SkPoint *o = m_sk.point(e->p[0]), *a = m_sk.point(e->p[1]);
+        const double ax = a->x - o->x, ay = a->y - o->y, major = std::max(1e-12, std::hypot(ax, ay));
+        const double du = u - o->x, dv = v - o->y, along = (du * ax + dv * ay) / major, across = (dv * ax - du * ay) / major;
+        c.type = std::fabs(along) / major >= std::fabs(across) / std::max(1e-12, e->r) ? CT::MajorRadius : CT::MinorRadius;
+        c.refs = {id};
+      } else { m_picked.clear(); ready = false; emit status(tr("Dimension: that curve cannot be dimensioned; use its points")); }
     } else {
       const int a = m_picked[0], b = m_picked[1];
       const bool pa = m_sk.point(a) != nullptr, pb = m_sk.point(b) != nullptr;
@@ -798,7 +812,7 @@ void SketchEditor::dimensionClick(const Hit& h, double u, double v) {
       } else {
         m_picked.clear();
         ready = false;
-        emit status(tr("Dimension: pick a line, a circle, an arc, two points, a point and a line, or two lines"));
+        emit status(tr("Dimension: pick a line, a circle, an arc, an ellipse, two points, a point and a line, or two lines"));
       }
     }
     if (ready) {
@@ -873,14 +887,20 @@ void SketchEditor::editDimension(int id, bool fresh) {
     m_dimEdit->setAttribute(Qt::WA_NativeWindow);  // over the OCCT window, like the drag handles' value box
     m_dimEdit->setAutoFillBackground(true);
     m_dimEdit->setAlignment(Qt::AlignCenter);
-    m_dimEdit->setToolTip(tr("Type a value or an expression · Enter applies · Esc keeps the measured value"));
-    connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; });
+    m_dimEdit->setToolTip(tr("Type a value or an expression · click another dimension to use its name · Enter applies · Esc keeps the measured value"));
+    connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; fitDimensionBox(); });
     connect(m_dimEdit, &QLineEdit::returnPressed, this, [this] { m_options["expression"] = m_dimEdit->text(); commitDimensionEdit(); });
+    // Its own name (d3) at the box's left, small and muted: what other values call the one being typed.
+    auto* name = new QLabel(m_dimEdit);
+    name->setObjectName("sketchDimensionName");
+    name->setAttribute(Qt::WA_TransparentForMouseEvents);
   }
   if (m_tool != "dimension") setTool("dimension");
 
   m_dimEditing = id;
   m_dimFresh = fresh;
+  m_dimSelStart = -1;  // the box selects its whole text below
+  m_dimSelLength = 0;
   const QString shown = !c->expr.empty() ? QString::fromStdString(c->expr) : c->type == CT::Angle ? units::editable(units::Kind::Angle, c->value * 180 / M_PI) : units::editable(units::Kind::Length, c->type == CT::Offset ? std::fabs(c->value) : c->value);
   m_dimEdit->setText(shown);
   m_dimShown = shown;
@@ -894,18 +914,58 @@ void SketchEditor::editDimension(int id, bool fresh) {
   m_dimEdit->setStyleSheet(QString("#sketchDimensionValue { background: %1; color: %2; border: 1px solid %3; border-radius: 4px; padding: 1px 6px; selection-background-color: %4; }")
                                .arg(theme::css(t.bg2), theme::css(t.fg), theme::css(t.sel), theme::css(t.selbg)));
   m_dimEdit->setFont(theme::ui(13));
-  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(shown + "    ") + 16, 90, 260));
-  m_dimEdit->adjustSize();
-  double lu, lv;
-  labelPosition(*c, lu, lv);
-  const QPoint at = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
-  m_dimEdit->move(std::clamp(at.x() - m_dimEdit->width() / 2, 0, std::max(0, m_viewport->width() - m_dimEdit->width())),
-                  std::clamp(at.y() - m_dimEdit->height() / 2, 0, std::max(0, m_viewport->height() - m_dimEdit->height())));
+  if (auto* name = m_dimEdit->findChild<QLabel*>("sketchDimensionName")) {
+    name->setText(dimensionName(*c));
+    name->setFont(theme::ui(11));
+    name->setStyleSheet(QString("color: %1; background: transparent;").arg(theme::css(t.fg3)));
+    name->adjustSize();
+    m_dimEdit->setTextMargins(name->width() + 2, 0, name->width() + 2, 0);  // both sides: the typed text stays centred
+  }
+  fitDimensionBox();
   m_dimEdit->show();
   m_dimEdit->raise();
   m_dimEdit->setFocus();
   m_dimEdit->selectAll();
   rebuild();
+}
+
+void SketchEditor::fitDimensionBox() {
+  const SkConstraint* c = m_dimEdit ? m_sk.constraint(m_dimEditing) : nullptr;
+  if (!c) return;
+  QLabel* name = m_dimEdit->findChild<QLabel*>("sketchDimensionName");
+  const int margins = m_dimEdit->textMargins().left() + m_dimEdit->textMargins().right();
+  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(m_dimEdit->text() + "    ") + 16 + margins, 90, 260 + margins));
+  m_dimEdit->adjustSize();
+  if (name) name->move(7, (m_dimEdit->height() - name->height()) / 2);
+  double lu, lv;
+  labelPosition(*c, lu, lv);
+  const QPoint at = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
+  m_dimEdit->move(std::clamp(at.x() - m_dimEdit->width() / 2, 0, std::max(0, m_viewport->width() - m_dimEdit->width())),
+                  std::clamp(at.y() - m_dimEdit->height() / 2, 0, std::max(0, m_viewport->height() - m_dimEdit->height())));
+}
+
+bool SketchEditor::nameShown(int id) const {
+  return id && ((m_hover.kind == Hit::Dimension && m_hover.id == id) || std::find(m_sel.begin(), m_sel.end(), id) != m_sel.end());
+}
+
+bool SketchEditor::dimensionBoxOpen() const {
+  return m_dimEdit && m_dimEdit->isVisible() && m_dimEditing && std::any_of(m_sk.constraints.begin(), m_sk.constraints.end(), [this](const SkConstraint& c) { return c.id == m_dimEditing; });
+}
+
+void SketchEditor::insertDimensionName(int id) {
+  const SkConstraint* other = m_sk.constraint(id);
+  if (!dimensionBoxOpen() || !other || !other->is_dimension()) return;
+  m_dimEdit->setFocus();  // the press went to the view: the caret stays where it was
+  if (id == m_dimEditing) return;  // its own label is under the box
+  if (other->reference) return emit refused(tr("%1 is a reference dimension: it only measures, so it cannot drive another").arg(dimensionName(*other)));
+  const int size = int(m_dimEdit->text().size());
+  if (m_dimSelStart >= 0 && m_dimSelLength > 0 && m_dimSelStart + m_dimSelLength <= size) m_dimEdit->setSelection(m_dimSelStart, m_dimSelLength);
+  else m_dimEdit->setCursorPosition(std::clamp(m_dimCaret, 0, size));
+  m_dimEdit->insert(dimensionName(*other));  // over the selection: the measured value, selected as the box opened, is replaced
+  m_options["expression"] = m_dimEdit->text();
+  fitDimensionBox();
+  emit status(tr("%1 inserted · Enter applies").arg(dimensionName(*other)));
+  emit workflowChanged();
 }
 
 void SketchEditor::commitDimensionEdit() {
@@ -974,8 +1034,23 @@ void SketchEditor::filletAt(const Hit& h, double, double) {
   } catch (const std::exception& e) {
     return emit status(i18n::t(QString::fromUtf8(e.what())));
   }
-  FilletCorner corner;
-  if (!fillet_geometry(m_sk, h.id, r, corner)) return emit status(tr("Sketch fillet: no fillet of that radius fits there; pick a corner where two lines or arcs end, with room for it"));
+  // Why not, said where the user looks (a toast) and on the status line: the click used to do nothing visible.
+  if (const FilletProblem problem = fillet_problem(m_sk, h.id, r); problem.kind != FilletProblem::None) {
+    QString why;
+    switch (problem.kind) {
+      case FilletProblem::TooFew:
+        why = tr("Sketch fillet: only one line or arc ends at this point (the other passes through it, or ends at a point of its own); merge the two points, or pick where both curves end");
+        break;
+      case FilletProblem::TooMany: why = tr("Sketch fillet: %1 lines and arcs end at this point; a fillet joins two").arg(problem.curves); break;
+      case FilletProblem::Spline: why = tr("Sketch fillet: a spline ends here; fillets join lines and arcs"); break;
+      case FilletProblem::Tangent: why = tr("Sketch fillet: the two curves meet tangent here, so there is no corner to round"); break;
+      default:
+        why = problem.largest > 0 ? tr("Sketch fillet: a %1 fillet does not fit this corner; %2 at most fits").arg(text, units::compact(units::Kind::Length, problem.largest))
+                                  : tr("Sketch fillet: no fillet fits this corner; the curves are too short");
+    }
+    emit status(why);
+    return emit refused(why);
+  }
   begin_change();
   try {
     fillet_corner(m_sk, h.id, r, plainValue(text) ? std::string() : text.toStdString());
@@ -1382,41 +1457,133 @@ bool SketchEditor::dropTarget(int dragged, double u, double v, double& x, double
 // ---------------------------------------------------------------- mirror
 void SketchEditor::mirrorSelection(int axisLine) {
   std::vector<int> sources;for(int id:m_sel)if(id!=axisLine && m_sk.entity(id))sources.push_back(id);
-  const QString base=option("mirrorAxis","picked");
-  runSketchEdit(tr("Mirror"),[sources,axisLine,base](Sketch& sk) {
-    int axis=axisLine;
-    if(!axis) {const int a=sk.add_point(0,0,true),b=sk.add_point(base=="y"?0:1,base=="y"?1:0,true);axis=sk.add_line(a,b,true);sk.entity(axis)->fixed=true;}
-    const auto* line=sk.entity(axis);if(!line || line->type!=ET::Line)throw opad::Error("pick a mirror line");
-    const auto a=*sk.point(line->p[0]),b=*sk.point(line->p[1]);SketchTransform t;t.mirror=true;t.angle=2*std::atan2(b.y-a.y,b.x-a.x);t.cx=a.x;t.cy=a.y;
-    const auto copies=transform_entities(sk,sources,t,true);std::set<std::pair<int,int>> points;
-    for(size_t i=0;i<sources.size();++i) {const auto source=*sk.entity(sources[i]),copy=*sk.entity(copies[i]);
-      for(size_t k=0;k<source.p.size();++k)points.insert({source.p[k],copy.p[source.type==ET::Arc&&k>0?3-k:k]});
-      if(source.type==ET::Circle)sk.add_constraint(CT::Equal,{source.id,copy.id});
-    }
-    for(auto [a,b]:points)sk.add_constraint(CT::Symmetric,{a,b,axis});
-  });
+  // The X or Y axis (no line picked): a symmetric copy names a fixed construction line made along it.
+  SketchTransform t;t.angle=option("mirrorAxis","picked")=="y"?M_PI:0;
+  const MirrorResult result=mirrorResult();
+  runSketchEdit(tr("Mirror"),[sources,axisLine,t,result](Sketch& sk){mirror_entities(sk,sources,axisLine,t,result);});
+}
+
+// The mirror's outcome (the panel's Result): a symmetric copy (the default), a plain copy, or the curves flipped in place.
+// Remembered across sketches and sessions.
+MirrorResult SketchEditor::mirrorResult() const {
+  const QString id=option("mirrorResult",QSettings().value("sketch/mirrorResult","symmetric").toString());
+  return id=="copy"?MirrorResult::Copy:id=="flip"?MirrorResult::Flip:MirrorResult::Symmetric;
 }
 
 // ---------------------------------------------------------------- offset, project
 // Offsets the selected chain of lines and arcs by a distance (negative = the other side). By default the copy is held to
 // the chain by an offset relationship (option "relation": rigid): the two keep their shape and move together, and a
-// double-click on its distance label makes the offset again at another distance. "none" makes plain curves.
+// double-click on its distance label makes the offset again at another distance. "none" makes plain curves. Several chains
+// selected (offset_groups: apart, or branching): each is offset on its own by the same distance, as if picked alone.
 void SketchEditor::offsetSelection() {
-  std::vector<int> ids;
-  for(int id:m_sel)if(const auto* e=m_sk.entity(id);e && e->type!=ET::Point)ids.push_back(id);
   try {
-    if(ids.empty())throw opad::Error("select a connected curve chain first");
+    const auto groups=offset_groups(m_sk,m_sel);
+    if(groups.empty())throw opad::Error("select a connected curve chain first");
     const QString text=option("distance","5 mm");
     const auto table=sketch_parameters(m_sk,paramTable(m_doc->scene));
     const double distance=table.length(text.toStdString());
     const bool round=option("corners","round")=="round";
+    // Apply commits the preview when it is ready (applyTool). A preview records what it was asked with (m_offsetPlanned: the
+    // selection and the sides, offsetSideKey); the job's worker turns each chain's aim into the kernel's sign
+    // (resolveOffsetAims), for a preview and an Apply alike.
+    if(std::any_of(groups.begin(),groups.end(),[](const OffsetGroup& g){return !g.closed;}))updateDimensionHandle();
+    const auto aims=offsetAims(groups,distance);
+    if(m_previewRequested)m_offsetPlanned={m_sel,offsetSideKey()};
     const bool hold=option("relation","rigid")=="rigid";
     const std::string expr=plainValue(text)?std::string():table.explicit_length(text.toStdString());
-    runSketchEdit(tr("Offset"),[ids,distance,round,hold,expr](Sketch& sk){if(hold)offset_relationship(sk,ids,distance,round,expr);else offset_entities(sk,ids,distance,round);});
+    runSketchEdit(tr("Offset"),[aims,round,hold,expr](Sketch& sk){
+      for(const auto& [ids,d]:resolveOffsetAims(sk,aims,round))if(hold)offset_relationship(sk,ids,d,round,expr);else offset_entities(sk,ids,d,round);
+    });
   }catch(const std::exception& e){emit status(QString::fromUtf8(e.what()));}
 }
 
+// Each chain's signed distance for the kernel. A closed chain grows outward for a positive distance. An open one goes to one
+// side only: held (holdOffsetSides), the side taken then; else the pointer's for a positive distance, the other for a
+// negative one, each chain as if picked alone (offset_toward), the chain the arrow is on taking the arrow's side (which
+// points to the pointer, and stays put while the pointer is at it: a pull to a negative value leaves the pointer past the
+// curve).
+std::vector<SketchEditor::OffsetAim> SketchEditor::offsetAims(const std::vector<OffsetGroup>& groups,double distance) {
+  const bool held=offsetSidesHeld();
+  const double reach=std::max(std::fabs(distance),tol());  // how far off the curve the arrow's target lies (never on it)
+  std::vector<OffsetAim> aims;
+  for(const auto& g:groups) {
+    OffsetAim aim{g.ids,g.closed,!g.closed,distance};
+    if(!g.closed && held) {
+      std::vector<int> key=g.ids;std::sort(key.begin(),key.end());
+      const auto it=std::find_if(m_offsetSides.aim.begin(),m_offsetSides.aim.end(),[&](const auto& s){return s.first==key;});
+      if(it!=m_offsetSides.aim.end()){aim.tx=it->second.first;aim.ty=it->second.second;aims.push_back(std::move(aim));continue;}
+    }
+    if(aim.aimed) {
+      const bool anchor=std::find(g.ids.begin(),g.ids.end(),m_offsetAnchor)!=g.ids.end();
+      const bool arrow=anchor || !m_haveCursor;
+      aim.tx=arrow?m_offsetArrow.x+m_offsetArrow.dx*reach:m_cursor.u;aim.ty=arrow?m_offsetArrow.y+m_offsetArrow.dy*reach:m_cursor.v;
+    }
+    aims.push_back(std::move(aim));
+  }
+  return aims;
+}
+SketchEditor::OffsetPlan SketchEditor::resolveOffsetAims(const Sketch& sk,const std::vector<OffsetAim>& aims,bool round) {
+  OffsetPlan offsets;
+  for(const auto& a:aims)offsets.push_back({a.ids,a.aimed?offset_toward(sk,OffsetGroup{a.ids,a.closed},a.distance,round,a.tx,a.ty):a.distance});
+  return offsets;
+}
+bool SketchEditor::offsetSidesHeld() {
+  if(m_offsetSides.sel.empty())return false;
+  std::vector<int> sel=m_sel;std::sort(sel.begin(),sel.end());
+  if(m_tool=="offset" && sel==m_offsetSides.sel)return true;
+  m_offsetSides={};  // another selection (or tool): the sides follow the pointer again
+  return false;
+}
+void SketchEditor::resetOffsetSides() {m_offsetSides={};m_offsetPlanned={};}
+// The arrow pulled or a value typed: each open chain keeps its aim as it is now (the arrow's tip for the arrow's chain, the
+// pointer for the others), the side the arrow and the preview show; the job's worker makes the side of it, as before.
+void SketchEditor::holdOffsetSides() {
+  if(m_tool!="offset" || m_sel.empty() || offsetSidesHeld())return;
+  try {
+    const auto groups=offset_groups(m_sk,m_sel);
+    double distance=0;
+    try{distance=sketch_parameters(m_sk,paramTable(m_doc->scene)).length(option("distance","5 mm").toStdString());}catch(const std::exception&){}
+    OffsetSides sides;
+    for(const auto& a:offsetAims(groups,distance))
+      if(a.aimed){std::vector<int> key=a.ids;std::sort(key.begin(),key.end());sides.aim.push_back({key,{a.tx,a.ty}});}
+    sides.sel=m_sel;std::sort(sides.sel.begin(),sides.sel.end());
+    m_offsetSides=std::move(sides);
+  }catch(const std::exception&){}
+}
+// Only what can change the plan: each open chain's side, and which of them the arrow is on (it aims at the arrow's tip, the
+// others at the pointer). Closed chains and a converted drawing's thousands of curves (no live side test) give none.
+std::vector<int> SketchEditor::offsetSideKey() {
+  std::vector<int> key;
+  if(!m_haveCursor || m_sel.size()>1000)return key;
+  int index=0;
+  for(const auto& g:offset_groups(m_sk,m_sel)) {
+    ++index;
+    if(g.closed)continue;
+    const bool anchor=std::find(g.ids.begin(),g.ids.end(),m_offsetAnchor)!=g.ids.end();
+    if(anchor)key.push_back(-index);
+    const double tx=anchor?m_offsetArrow.x+m_offsetArrow.dx*tol():m_cursor.u,ty=anchor?m_offsetArrow.y+m_offsetArrow.dy*tol():m_cursor.v;
+    double best=1e300,side=0;
+    for(int id:g.ids)if(const auto* e=m_sk.entity(id)) {
+      const auto pts=sampled(*e);
+      for(size_t i=1;i<pts.size();++i) {
+        const auto [ax,ay]=pts[i-1];const auto [bx,by]=pts[i];const double ex=bx-ax,ey=by-ay,l2=ex*ex+ey*ey;if(l2<1e-20)continue;
+        const double t=std::clamp(((tx-ax)*ex+(ty-ay)*ey)/l2,0.,1.),d=std::hypot(ax+t*ex-tx,ay+t*ey-ty);
+        if(d<best){best=d;side=ex*(ty-ay)-ey*(tx-ax);}
+      }
+    }
+    key.push_back(side<0?-1:1);
+  }
+  return key;
+}
+
 bool SketchEditor::eventFilter(QObject* o, QEvent* e) {
+  // The value box loses the keyboard to the view as a dimension is clicked, and QLineEdit then drops its selection: what
+  // was selected (the measured value, as the box opened) or where the caret stood is kept for the name to go there.
+  if (m_dimEdit && o == m_dimEdit && e->type() == QEvent::FocusOut) {
+    m_dimSelStart = m_dimEdit->hasSelectedText() ? m_dimEdit->selectionStart() : -1;
+    m_dimSelLength = m_dimEdit->hasSelectedText() ? int(m_dimEdit->selectedText().size()) : 0;
+    m_dimCaret = m_dimEdit->cursorPosition();
+  }
   // Shift locks the pointer onto a guide (UI-19): its press and release wherever the view's keys go (seen as often as the
   // event travels up, hence the state); any other key while it is down, a value box's too, makes it no tap.
   if(m_active && (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease)) {

@@ -51,7 +51,26 @@ class GitWatch : public QObject {
   // The chip's actions by object name: git.compare, git.setup, git.driver, git.identity, git.trust, git.clone, git.locate,
   // git.refresh.
   QMenu* menu(QWidget* parent);
-  void setUp();        // the Set up repository dialog
+  // Set up repository: on a document that shares its folder with other files, first the question whether it moves into a
+  // folder of its own (ownfolder::plan, the mover set below); then the Set up repository dialog.
+  void setUp();
+  // Moves the open document to `file` (in a new folder beside it): `done(ok, error)` once it is saved there and the old file
+  // is gone (VcsArea: AppDocument::moveTo, so linked files' paths follow it), its linked files copied in first when
+  // `copyLinked` (AssetsArea::copyIntoProject). `unsaved`: the document has unsaved changes (the question says they are saved
+  // with it); `linked`: how many files it links (the question offers to copy them, checked). Without a mover Set up
+  // repository never offers the move.
+  using Mover = std::function<void(const QString& file, bool copyLinked, std::function<void(bool ok, const QString& error)> done)>;
+  void setMover(Mover mover, std::function<bool()> unsaved = {}, std::function<int()> linked = {}) {
+    m_mover = std::move(mover);
+    m_unsaved = std::move(unsaved);
+    m_linked = std::move(linked);
+  }
+  // The files the open document links (absolute): those inside the repository that its .gitignore ignores get "!/<path>"
+  // in OPAD's linked block (git::updateTracked), so a linked STEP or drawing stays tracked; the document's section follows
+  // what it links now (renamed, moved, packed, removed), and sections of documents gone go. A quiet job, only when the
+  // files or the .gitignore changed since the last one (VcsArea: after every refresh and every look at the linked files).
+  void keepTracked(const QStringList& files);
+  int trackedRuns() const { return m_trackRuns; }  // benches
   void setUpDriver();  // this clone's merge and diff driver (and LFS hooks when the attributes use LFS)
   void cloneRepository();  // the Clone repository dialog: an address and a folder, then clone, set up, openRequested
   void locateGit();    // a file dialog, then useProgram
@@ -75,6 +94,8 @@ class GitWatch : public QObject {
   void watch();
   void render();
   void runSetUp(const QString& folder, const git::SetupOptions& o);
+  void setUpDialog();  // the Set up repository dialog itself
+  void askOwnFolder(const QString& file, const QStringList& others, const QString& target);
   void runClone(const QString& url, const QString& folder);
   void chooseDocument(const QString& folder, const QStringList& documents);
   void updateBanner();
@@ -102,4 +123,11 @@ class GitWatch : public QObject {
   QSet<QString> m_later;     // tops whose Set up merging banner was closed this session
   QString m_lastFailure;     // the last error shown (benches)
   std::function<void(QMenu*)> m_extend;
+  Mover m_mover;
+  std::function<bool()> m_unsaved;
+  std::function<int()> m_linked;
+  QString m_trackedKey, m_trackedStamp;  // keepTracked's last input and the .gitignore it left
+  QStringList m_trackNext;               // asked while one ran
+  bool m_trackJob = false, m_trackAgain = false;
+  int m_trackRuns = 0;
 };

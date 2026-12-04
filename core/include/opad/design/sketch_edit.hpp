@@ -15,5 +15,6 @@ json copy_entities(const Sketch& sketch,const std::vector<int>& ids,double bx,do
 // Adds a copy of a clip with its base point at (x, y): new ids, the constraints kept, dimension labels moved with it, a
 // dimension's expression naming another copied dimension renamed to the copy (one that no longer evaluates here keeps its
 // value). Throws on a clip that is not one. Returns the new curves' ids.
-std::vector<int> paste_entities(Sketch& sketch,const json& clip,double x,double y,const ParamTable& params={});
+// `next_dimension`: the document's next dimension number, raised past the copies' (nullptr: past the sketch's own).
+std::vector<int> paste_entities(Sketch& sketch,const json& clip,double x,double y,const ParamTable& params={},int* next_dimension=nullptr);
 }

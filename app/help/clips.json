@@ -303,7 +303,7 @@
     {"use": "dragHandle", "args": {"at0": [13, 0], "at1": [15, 0], "dir": [1, 0], "t0": 1.6, "t1": 2.5, "v0": 5, "v1": 7, "from": 1.0, "to": 2.7, "dx": 16, "dy": -30}},
     {"el": "arrow", "dir": [1, 0], "at": [15, 0], "from": 2.7, "to": 3.4, "fade": 0, "keys": [[2.95, {"at": [15, 0]}], [3.1, {"at": [14, 0]}]]},
     {"use": "typedValue", "args": {"t": 2.7, "s1": "6", "s2": "6", "press": 3.35, "dx": 16, "dy": -30, "field": "7.0 mm"}},
-    {"use": "sketchDraw", "args": {"badge": "offset", "keys": [[0, {"pos": [-22, -11]}], [0.9, {"pos": [-4, -6], "click": 1}], [1.4, {"pos": [13.5, 0]}], [1.6, {"pos": [13.5, 0], "down": true}], [2.5, {"pos": [15.5, 0], "down": false}], [3.6, {"pos": [15.5, 0]}], [4.3, {"pos": [22, -8]}]]}}
+    {"use": "sketchDraw", "args": {"badge": "offset", "keys": [[0, {"pos": [-22, -11]}], [0.9, {"pos": [-4, -6], "click": 1}], [1.15, {"pos": [8, 0]}], [1.4, {"pos": [13.5, 0]}], [1.6, {"pos": [13.5, 0], "down": true}], [2.5, {"pos": [15.5, 0], "down": false}], [3.6, {"pos": [15.5, 0]}], [4.3, {"pos": [22, -8]}]]}}
    ],
    "steps": [
     {"to": 1.0, "caption": "Click a curve: its chain is picked"},
@@ -1173,6 +1173,23 @@
    ]
   },
   {
+   "id": "design.alignScan", "duration": 5.2, "view": "iso",
+   "items": [
+    {"use": "isoScene", "args": {"area": [-24, -18, 24, 18]}},
+    {"el": "plane", "center": [0, 0, 0], "size": [20, 14], "plane": "xy", "color": "sel", "fillOpacity": 0.12, "from": 2.0, "to": 3.4, "fade": 0.2},
+    {"el": "solid", "profile": {"rect": [-8, -5, 16, 10], "round": 1}, "height": 3, "tone": "sel", "toneAmount": 0, "pivot": [0, 0, 0],
+     "keys": [[0, {"offset": [10, 6, 2], "rot": 28}], [0.6, {"toneAmount": 0.4}], [2.0, {"offset": [10, 6, 2], "rot": 28}], [3.0, {"offset": [0, 0, 0], "rot": 0}],
+              [3.6, {"rot": 90}], [4.2, {"rot": 0}], [4.8, {"toneAmount": 0}]]},
+    {"el": "key", "fixed": "enter", "press": 4.4, "from": 4.15, "to": 4.9},
+    {"el": "cursor", "keys": [[0, {"pos": [22, 16, 0]}], [0.6, {"pos": [12, 8, 4], "click": 1}], [1.8, {"pos": [18, 12, 4]}], [5.0, {"pos": [20, 14, 2]}]]}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Select the scan and start Align scan to axes"},
+    {"to": 3.2, "caption": "It stands on its base flat, a wall along X, centred"},
+    {"to": 5.2, "caption": "Next base or Next X tries the others; {fixed:enter} keeps it"}
+   ]
+  },
+  {
    "id": "design.box", "duration": 5.0, "view": "iso", "extent": [-24, -12, 24, 30],
    "items": [
     {"el": "camera", "center": [-8, 2]},
@@ -1803,6 +1820,31 @@
     {"to": 1.4, "caption": "Run the 3D-print check"},
     {"to": 2.8, "caption": "Overhangs amber, thin walls red"},
     {"to": 5.2, "caption": "Click a finding to show it"}
+   ]
+  },
+  {
+   "id": "inspect.deviation", "duration": 6.4, "view": "iso", "extent": [-42, -16, 42, 20],
+   "items": [
+    {"el": "camera", "center": [-17, 0]},
+    {"el": "plane", "plane": "xy", "center": [0, 0, 0], "size": [40, 30], "color": "fg3", "fillOpacity": 0.1},
+    {"el": "solid", "profile": {"rect": [0, 0, 28, 18]}, "height": 10, "opacity": 0.18, "from": 0.9, "fade": 0.3},
+    {"el": "solid", "profile": {"rect": [0, 0, 28, 18]}, "height": 10, "tone": "green", "toneAmount": 0, "keys": [[1.3, {"toneAmount": 0}], [1.8, {"toneAmount": 0.55}]]},
+    {"el": "solid", "at": [0, 0, 10], "profile": {"rect": [7, 3, 7, 5]}, "height": 1.2, "tone": "red", "toneAmount": 0.7, "from": 1.7, "fade": 0.3},
+    {"el": "solid", "at": [0, 0, 10], "profile": {"rect": [-7, -3, 8, 6]}, "height": 0.15, "tone": "blue", "toneAmount": 0.7, "from": 1.7, "fade": 0.3},
+    {"el": "label", "at": [7, 3, 11.2], "dy": -12, "value": "1  +1.05 mm", "box": "bg2", "color": "fg", "from": 2.2, "fade": 0.2},
+    {"el": "label", "at": [-7, -3, 10.2], "dy": -12, "value": "2  −0.62 mm", "box": "bg2", "color": "fg", "from": 2.4, "fade": 0.2},
+    {"el": "card", "screen": [0.03, 0.06], "w": 160, "title": "Deviation", "hl": -1, "from": 0.3,
+     "rows": [{"text": "Pick the reference", "dim": true}],
+     "keys": [[0.9, {"rows": [{"text": "Measuring…", "dim": true}]}],
+              [1.8, {"rows": [{"text": "94.2% within ±0.10 mm", "color": "green"}, {"text": "Max outside +1.05 mm", "color": "red"},
+                              {"text": "Max inside −0.62 mm", "color": "blue"}]}]]},
+    {"el": "label", "at": [3, -6, 5], "dx": 30, "dy": 6, "value": "+0.03 mm", "box": "bg2", "color": "green", "from": 4.0, "fade": 0.2},
+    {"el": "cursor", "keys": [[0, {"screen": [0.62, 0.75]}], [0.6, {"screen": [0.5, 0.7]}], [0.8, {"screen": [0.5, 0.7], "click": 1}], [3.4, {"screen": [0.56, 0.62]}], [3.9, {"screen": [0.56, 0.62], "click": 1}], [5.0, {"screen": [0.62, 0.72]}]]}
+   ],
+   "steps": [
+    {"to": 1.3, "caption": "Pick the scan, then the reference"},
+    {"to": 3.2, "caption": "Green is within tolerance; red added, blue missing"},
+    {"to": 6.4, "caption": "Rest on the map to read a spot, click to pin it"}
    ]
   },
   {
@@ -5694,18 +5736,33 @@
    ]
   },
   {
+   "id": "help.devBuilds", "duration": 5.0, "view": "iso",
+   "items": [
+    {"el": "camera", "center": [-12, 0], "zoom": 0.9},
+    {"use": "isoScene", "args": {"area": [-20, -14, 20, 14]}},
+    {"el": "card", "screen": [0.03, 0.06], "w": 220, "title": "Help", "hl": -1, "from": 0.2, "to": 3.0, "fade": 0.15, "rows": [{"text": "Check for updates automatically", "check": true}, {"text": "Offer development builds", "check": false}], "keys": [[0.8, {"hl": 1}], [1.0, {"rows": [{"text": "Check for updates automatically", "check": true}, {"text": "Offer development builds", "check": true}], "ease": "step"}], [1.6, {"hl": -1}]]},
+    {"el": "label", "screen": [0.03, 0.82], "box": "bg2", "text": "OPAD 0.10.2 release candidate (build 140) is available", "from": 2.4},
+    {"el": "cursor", "keys": [[0, {"screen": [0.75, 0.8]}], [0.8, {"screen": [0.12, 0.2]}], [1.0, {"screen": [0.12, 0.2], "click": 1}], [2.0, {"screen": [0.75, 0.8]}]]}
+   ],
+   "steps": [
+    {"to": 1.3, "caption": "Help: turn on Offer development builds"},
+    {"to": 5.0, "caption": "The dev branch's builds are offered too"}
+   ]
+  },
+  {
    "id": "tools.ai", "duration": 5.0, "view": "iso",
    "items": [
     {"el": "camera", "center": [-12, 0], "zoom": 0.9},
     {"use": "isoScene", "args": {"area": [-20, -14, 20, 14]}},
-    {"el": "card", "screen": [0.03, 0.06], "w": 200, "title": "AI integration", "hl": -1, "from": 0.2, "to": 2.6, "fade": 0.15, "rows": [{"text": "Enable local agent access", "check": false}, {"text": "Waiting for client", "dim": true}, {"text": "Allow design edits and exports", "check": false}], "keys": [[0.8, {"hl": 0}], [1.0, {"rows": [{"text": "Enable local agent access", "check": true}, {"text": "Waiting for client", "dim": true}, {"text": "Allow design edits and exports", "check": false}], "ease": "step"}], [1.6, {"hl": 2}], [1.8, {"rows": [{"text": "Enable local agent access", "check": true}, {"text": "Waiting for client", "dim": true}, {"text": "Allow design edits and exports", "check": true}], "ease": "step"}], [2.1, {"hl": -1}]]},
-    {"el": "card", "screen": [0.03, 0.06], "w": 200, "title": "Client setup", "button": "Copy configuration", "press": 3.4, "hl": -1, "from": 2.45, "fade": 0.15, "rows": [{"label": "\"command\": \"opad-cli.exe\""}]},
-    {"el": "cursor", "keys": [[0, {"screen": [0.75, 0.8]}], [0.8, {"screen": [0.099, 0.285]}], [1.0, {"screen": [0.099, 0.285], "click": 1}], [1.6, {"screen": [0.099, 0.528]}], [1.8, {"screen": [0.099, 0.528], "click": 1}], [3.2, {"screen": [0.472, 0.439]}], [3.4, {"screen": [0.472, 0.439], "click": 1}], [4.2, {"screen": [0.75, 0.8]}]]}
+    {"el": "card", "screen": [0.03, 0.06], "w": 230, "title": "AI assistants", "hl": -1, "from": 0.2, "fade": 0.15, "rows": [{"text": "Claude Desktop · Not connected yet", "dim": true}, {"text": "Using another AI app? Copy setup message", "dim": true}, {"text": "What may it do? Nothing"}], "keys": [[0.8, {"hl": 0}], [1.0, {"rows": [{"text": "Claude Desktop · Connected", "dim": false}, {"text": "Using another AI app? Copy setup message", "dim": true}, {"text": "What may it do? Nothing"}], "ease": "step"}], [1.6, {"hl": -1}], [2.4, {"hl": 2}], [2.6, {"rows": [{"text": "Claude Desktop · Connected", "dim": false}, {"text": "Using another AI app? Copy setup message", "dim": true}, {"text": "What may it do? Look and edit"}], "ease": "step"}], [3.0, {"hl": -1}]]},
+    {"el": "chip", "screen": [0.6, 0.88], "icon": "aiMark", "text": "AI ready", "from": 3.2, "to": 4.0, "fade": 0.1},
+    {"el": "chip", "screen": [0.6, 0.88], "icon": "aiMark", "text": "Claude is connected", "from": 4.0, "fade": 0.1},
+    {"el": "cursor", "keys": [[0, {"screen": [0.75, 0.8]}], [0.8, {"screen": [0.099, 0.285]}], [1.0, {"screen": [0.099, 0.285], "click": 1}], [1.6, {"screen": [0.099, 0.285]}], [2.4, {"screen": [0.099, 0.528]}], [2.6, {"screen": [0.099, 0.528], "click": 1}], [3.4, {"screen": [0.75, 0.8]}]]}
    ],
    "steps": [
-    {"to": 1.3, "caption": "Enable local agent access"},
-    {"to": 2.6, "caption": "Allow edits, or leave it view-only"},
-    {"to": 5.0, "caption": "Copy the configuration for your AI client"}
+    {"to": 1.3, "caption": "Connect your AI app with one button"},
+    {"to": 3.0, "caption": "Choose what it may do"},
+    {"to": 5.0, "caption": "The AI chip shows when it connects"}
    ]
   },
   {
@@ -5713,15 +5770,29 @@
    "items": [
     {"el": "camera", "center": [-14, 0], "zoom": 0.9},
     {"use": "isoScene", "args": {"area": [-20, -14, 20, 14]}},
-    {"el": "solid", "profile": {"rect": [0, 0, 18, 12], "round": 2}, "height": 3},
-    {"el": "solid", "profile": {"circle": [4, 0, 3]}, "at": [0, 0, 3], "height": 6, "tone": "sel", "toneAmount": 0.45, "from": 2.3, "fade": 0.3, "keys": [[2.3, {"toneAmount": 0.45}], [3.2, {"toneAmount": 0}]]},
-    {"el": "card", "screen": [0.03, 0.06], "w": 210, "title": "Agent activity", "button": "Stop agent work", "press": 4.0, "hl": -1, "from": 0.2, "rows": [{"text": "Connected: Claude"}, {"text": ""}, {"text": ""}, {"text": "Follow changes", "check": true}], "keys": [[1.2, {"rows": [{"text": "Connected: Claude"}, {"text": "Agent: feature"}, {"text": ""}, {"text": "Follow changes", "check": true}], "ease": "step"}], [2.3, {"rows": [{"text": "Connected: Claude"}, {"text": "Agent: feature"}, {"text": "Applied: Extrude 1 — Undo is available"}, {"text": "Follow changes", "check": true}], "ease": "step"}]]},
-    {"el": "cursor", "keys": [[0, {"screen": [0.75, 0.85]}], [3.0, {"screen": [0.75, 0.85]}], [3.8, {"screen": [0.539, 0.803]}], [4.0, {"screen": [0.539, 0.803], "click": 1}], [4.7, {"screen": [0.78, 0.85]}]]}
+    {"el": "solid", "profile": {"rect": [0, 0, 18, 12], "round": 2}, "height": 6},
+    {"el": "solid", "profile": {"rect": [0, 0, 18, 12], "round": 2}, "height": 6, "tone": "hov", "toneAmount": 0.5, "from": 3.4, "to": 4.6, "fade": 0.2},
+    {"el": "card", "screen": [0.03, 0.06], "w": 230, "title": "AI activity", "button": "Stop", "hl": -1, "from": 0.2, "rows": [{"text": "Claude is connected"}, {"text": ""}, {"text": ""}, {"text": "Zoom to its changes", "check": true}], "keys": [[1.0, {"rows": [{"text": "Claude is connected"}, {"text": "Looked over the model · 6 lookups", "dim": true}, {"text": ""}, {"text": "Zoom to its changes", "check": true}], "ease": "step"}], [1.8, {"rows": [{"text": "Claude is connected"}, {"text": "Looked at the model from the front"}, {"text": ""}, {"text": "Zoom to its changes", "check": true}], "ease": "step"}], [2.6, {"rows": [{"text": "Claude is connected"}, {"text": "Looked at the model from the front"}, {"text": "Filleted 4 edges of Bracket, 2 mm"}, {"text": "Zoom to its changes", "check": true}], "ease": "step"}], [3.4, {"hl": 2}], [4.6, {"hl": -1}]]},
+    {"el": "cursor", "keys": [[0, {"screen": [0.75, 0.85]}], [3.0, {"screen": [0.75, 0.85]}], [3.4, {"screen": [0.2, 0.528]}], [4.6, {"screen": [0.2, 0.528]}], [5.0, {"screen": [0.78, 0.85]}]]}
    ],
    "steps": [
-    {"to": 1.2, "caption": "Each request of the agent is listed"},
-    {"to": 3.2, "caption": "Follow changes shows its edits in the view"},
-    {"to": 5.0, "caption": "Stop agent work ends what it started"}
+    {"to": 1.6, "caption": "Lookups fold into one line"},
+    {"to": 3.4, "caption": "Each change reads as what was done"},
+    {"to": 5.0, "caption": "Hover a change: its part lights up"}
+   ]
+  },
+  {
+   "id": "tools.agentStop", "duration": 5.0, "view": "iso",
+   "items": [
+    {"el": "camera", "center": [-14, 0], "zoom": 0.9},
+    {"use": "isoScene", "args": {"area": [-20, -14, 20, 14]}},
+    {"el": "solid", "profile": {"rect": [0, 0, 18, 12], "round": 2}, "height": 6},
+    {"el": "card", "screen": [0.03, 0.06], "w": 210, "title": "AI activity", "button": "Stop", "press": 2.2, "hl": -1, "from": 0.2, "rows": [{"text": "Claude is working"}, {"text": "Adding a fillet to Bracket…", "dim": true}, {"text": ""}, {"text": ""}], "keys": [[2.4, {"rows": [{"text": "You stopped Claude"}, {"text": "Changes it already made stay; Undo removes them.", "dim": true}, {"text": ""}, {"text": ""}], "ease": "step"}]]},
+    {"el": "cursor", "keys": [[0, {"screen": [0.75, 0.85]}], [1.4, {"screen": [0.75, 0.85]}], [2.0, {"screen": [0.539, 0.803]}], [2.2, {"screen": [0.539, 0.803], "click": 1}], [3.0, {"screen": [0.78, 0.85]}]]}
+   ],
+   "steps": [
+    {"to": 2.4, "caption": "Stop ends the assistant's unfinished work"},
+    {"to": 5.0, "caption": "Changes it made stay; Undo removes them"}
    ]
   },
   {
@@ -5768,6 +5839,1451 @@
     {"to": 1.3, "caption": "Draw…: pick the fan's face (or a plane through it)"},
     {"to": 4.2, "caption": "Project its edges, draw the opening's circle on them, Finish"},
     {"to": 7.0, "caption": "The air goes through the opening along its normal; Flip turns it round"}
+   ]
+  },
+  {
+   "id": "simulate.check.fitting", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "fitting", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["In and out", ""], ["How much air", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Small loss: 6.4 Pa at 350 CFM", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes each opening's edge; an arrow shows the air's way, a click on it turns it round"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.fan", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "fan", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["In and out", ""], ["How much air", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Real airflow: 210 CFM", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.overheat", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "overheat", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["What gets hot", ""], ["Cooling", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Cool enough: hottest part 64 °C", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.heatsink", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "heatsink", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["What gets hot", ""], ["Cooling", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Cool enough: hottest part 58 °C", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.warmup", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "warmup", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["What gets hot", ""], ["Cooling and time", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Stays under 60 °C", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.bend", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "bend", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["Held by", ""], ["Load", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Safe: holds 3.2 times this load", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.print", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "print", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["Held by", ""], ["Load", ""], ["Printing", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}], [4.2, {"hl": 5}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Safe: holds 2.4 times this load", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.rattle", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "rattle", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["Held by", ""], ["What shakes it", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}], [3.5999999999999996, {"hl": 4}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Quiet: lowest shake at 120 Hz", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.clearance", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "clearance", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["The motion", ""], ["How close", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Moves freely: closest gap 1.2 mm", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.check.forces", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "forces", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["The motion", ""], ["Gravity", ""], ["Run", ""], ["Results", ""]], "keys": [[0.0, {"hl": 0}], [1.7999999999999998, {"hl": 1}], [2.4, {"hl": 2}], [3.0, {"hl": 3}]], "from": 0.6, "fade": 0.2},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "The motor needs: up to 1.2 N·m", "dot": "green", "from": 4.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Pick the question closest to yours"},
+    {"to": 4.0, "caption": "OPAD proposes what it can; you fill in the rest"},
+    {"to": 6.0, "caption": "The verdict comes first, in plain words"}
+   ]
+  },
+  {
+   "id": "simulate.start", "duration": 6.0,
+   "items": [
+    {"el": "simpic", "check": "fitting", "screen": [0.03, 0.06], "w": 0.28},
+    {"el": "simpic", "check": "overheat", "screen": [0.36, 0.06], "w": 0.28, "from": 0.4, "fade": 0.2},
+    {"el": "simpic", "check": "bend", "screen": [0.69, 0.06], "w": 0.28, "from": 0.8, "fade": 0.2},
+    {"el": "chip", "screen": [0.05, 0.46], "text": "Coming", "from": 1.2},
+    {"el": "chip", "screen": [0.38, 0.46], "text": "Ready", "dot": "green", "from": 1.2},
+    {"el": "chip", "screen": [0.71, 0.46], "text": "Needs CalculiX", "dot": "amber", "from": 1.2},
+    {"el": "label", "screen": [0.05, 0.66], "text": "What do you want to find out?", "bold": true, "size": 13, "from": 0.2}
+   ],
+   "steps": [
+    {"to": 2.5, "caption": "Each card is a question, with a picture of the situation"},
+    {"to": 6.0, "caption": "Describe it in your own words to find the check"}
+   ]
+  },
+  {
+   "id": "simulate.checkRun", "duration": 5.0,
+   "items": [
+    {"el": "simpic", "check": "bend", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.56, 0.08], "w": 128, "title": "Simulation check", "rows": [["Part", ""], ["Held by", ""], ["Load", ""], ["Run", ""], ["Results", ""]], "hl": 3},
+    {"el": "chip", "screen": [0.04, 0.8], "text": "Safe: holds 3.2 times this load", "dot": "green", "from": 3.0, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 2.5, "caption": "The check is written, then solved in the background"},
+    {"to": 5.0, "caption": "The status bar shows how far it is and can cancel it"}
+   ]
+  },
+  {
+   "id": "simulate.checkResults", "duration": 5.0,
+   "items": [
+    {"el": "simpic", "check": "heatsink", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "chip", "screen": [0.54, 0.14], "text": "Cool enough: hottest part 58 °C", "dot": "green", "from": 0.3, "fade": 0.3},
+    {"el": "card", "screen": [0.54, 0.32], "w": 128, "title": "Results", "rows": [["Strength margin", "3.2"]], "from": 1.6, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.6, "caption": "The verdict comes first, in plain words"},
+    {"to": 5.0, "caption": "The numbers, the colour maps and Compare follow the verdict"}
+   ]
+  },
+  {
+   "id": "simulate.compare", "duration": 5.0,
+   "items": [
+    {"el": "simpic", "check": "bend", "screen": [0.03, 0.14], "w": 0.5},
+    {"el": "card", "screen": [0.54, 0.1], "w": 136, "title": "Strength margin", "rows": [["A: this one", "3.2"], ["B: before change 1", "1.8"]], "from": 1.5, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Try a change keeps this result as a copy"},
+    {"to": 5.0, "caption": "Change the design and run the check again: A and B side by side"}
+   ]
+  },
+  {
+   "id": "simulate.solvers", "duration": 5.0,
+   "items": [
+    {"el": "simpic", "check": "fitting", "screen": [0.03, 0.14], "w": 0.45},
+    {"el": "card", "screen": [0.5, 0.1], "w": 150, "title": "This check needs the airflow solver", "rows": [{"text": "From", "entry": "openfoam.com"}, ["Size", "a few hundred MB"]], "from": 0.4, "fade": 0.3}
+   ],
+   "steps": [
+    {"to": 2.5, "caption": "Download and install opens the official page in your browser"},
+    {"to": 5.0, "caption": "I already have it: find it points OPAD at an installed one"}
+   ]
+  },
+  {
+   "id": "design.cloud_normals", "duration": 4.6, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 360, "keys": [[1.9, {"normals": 0}], [2.6, {"normals": 2.5}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 120, "title": "Estimate normals", "rows": [["Neighbours", "16"]], "from": 0.8, "to": 2.5, "button": "OK", "press": 2.2},
+    {"el": "cursor", "keys": [[0, {"pos": [16, -14, 0]}], [0.7, {"pos": [8, 0, 6], "click": 1}], [1.6, {"screen": [0.27, 0.32]}], [2.2, {"screen": [0.27, 0.32], "click": 1}], [3.2, {"pos": [16, -14, 4]}]]}
+   ],
+   "steps": [
+    {"to": 0.9, "caption": "Select the point cloud"},
+    {"to": 2.4, "caption": "Set how many neighbours each normal is fitted to"},
+    {"to": 4.6, "caption": "Every point faces out from its surface"}
+   ]
+  },
+  {
+   "id": "design.cloud_outliers", "duration": 4.6, "view": "iso", "extent": [-22, -12, 22, 20],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 320, "stray": 18, "strayOpacity": 1, "keys": [[2.3, {"strayOpacity": 1}], [3.0, {"strayOpacity": 0}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 132, "title": "Remove outliers", "rows": [["Neighbours", "16"], ["Standard deviations", "2"]], "from": 0.8, "to": 2.6, "button": "OK", "press": 2.2},
+    {"el": "cursor", "keys": [[0, {"pos": [16, -14, 0]}], [0.7, {"pos": [8, 0, 6], "click": 1}], [1.6, {"screen": [0.29, 0.38]}], [2.2, {"screen": [0.29, 0.38], "click": 1}], [3.2, {"pos": [16, -14, 4]}]]}
+   ],
+   "steps": [
+    {"to": 0.9, "caption": "Select the scan"},
+    {"to": 2.4, "caption": "Points far from their neighbours are outliers"},
+    {"to": 4.6, "caption": "The stray points are gone"}
+   ]
+  },
+  {
+   "id": "design.cloud_downsample", "duration": 4.4, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 900, "px": 0.8, "keys": [[2.2, {"n": 900, "px": 0.8}], [2.9, {"n": 220, "px": 1.3}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 120, "title": "Downsample", "rows": [["Voxel size", "0.5 mm"]], "from": 0.8, "to": 2.5, "button": "OK", "press": 2.1},
+    {"el": "cursor", "keys": [[0, {"pos": [16, -14, 0]}], [0.7, {"pos": [8, 0, 6], "click": 1}], [1.5, {"screen": [0.27, 0.32]}], [2.1, {"screen": [0.27, 0.32], "click": 1}], [3.0, {"pos": [16, -14, 4]}]]}
+   ],
+   "steps": [
+    {"to": 0.9, "caption": "Select the point cloud"},
+    {"to": 2.3, "caption": "Set the voxel size"},
+    {"to": 4.4, "caption": "One measured point per voxel: lighter, same shape"}
+   ]
+  },
+  {
+   "id": "design.cloud_crop", "duration": 5.0, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 360, "keys": [[0.4, {"select": [99, 99]}], [1.6, {"select": [7, 12]}], [3.2, {"select": [7, 12]}], [3.3, {"select": [99, 99], "h": 7}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 132, "title": "Select points", "rows": [["Tool", "Box"]], "from": 0.2, "to": 3.4, "button": "Delete these", "press": 3.0},
+    {"el": "cursor", "keys": [[0, {"pos": [-14, -10, 16]}], [0.4, {"pos": [-12, -10, 16], "down": 1}], [1.5, {"pos": [12, 10, 9], "down": 1}], [1.6, {"pos": [12, 10, 9]}], [2.4, {"screen": [0.25, 0.32]}], [3.0, {"screen": [0.25, 0.32], "click": 1}], [3.8, {"pos": [16, -14, 4]}]]}
+   ],
+   "steps": [
+    {"to": 1.6, "caption": "Drag over the points to crop"},
+    {"to": 3.2, "caption": "Keep only these, or Delete these"},
+    {"to": 5.0, "caption": "One step: the region stays with it"}
+   ]
+  },
+  {
+   "id": "design.cloud_slice", "duration": 5.2, "view": "iso", "extent": [-22, -12, 22, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 700, "px": 0.9, "keys": [[1.8, {"band": [99, 0.6], "flatten": false}], [2.0, {"band": [6, 0.6]}], [3.4, {"band": [6, 0.6], "flatten": false}], [3.5, {"flatten": true}]]},
+    {"el": "plane", "plane": "xy", "center": [0, 0, 6], "size": [24, 22], "color": "sel", "fillOpacity": 0.08, "from": 1.6, "to": 3.6},
+    {"el": "card", "screen": [0.03, 0.06], "w": 132, "title": "Slice points", "rows": [["Offset", "6 mm"], ["Band (each side)", "0.25 mm"]], "from": 0.9, "to": 3.4, "button": "OK", "press": 3.0},
+    {"el": "cursor", "keys": [[0, {"pos": [16, -14, 0]}], [0.7, {"pos": [8, 0, 6], "click": 1}], [2.4, {"screen": [0.27, 0.38]}], [3.0, {"screen": [0.27, 0.38], "click": 1}], [3.8, {"pos": [16, -14, 4]}]]}
+   ],
+   "steps": [
+    {"to": 0.9, "caption": "Select the scan"},
+    {"to": 3.2, "caption": "Pick the plane and set the offset and band"},
+    {"to": 5.2, "caption": "The points in the band, laid onto the plane"}
+   ]
+  },
+  {
+   "id": "cloud.region", "duration": 5.0, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 360, "keys": [[0.3, {"select": [99, 99]}], [1.8, {"select": [6, 12]}], [2.6, {"select": [6, 12]}], [3.6, {"select": [3, 12]}]]},
+    {"el": "poly", "points": [[-11, -8, 14], [10, -10, 14], [12, 9, 8], [-9, 10, 8]], "closed": true, "color": "amber", "dash": [3, 2], "from": 0.3, "to": 1.9,
+     "keys": [[0.3, {"progress": 0}], [1.7, {"progress": 1}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 140, "title": "Select points", "rows": [["Tool", "Lasso"], ["Selected", "1,240 points"]], "from": 0.1},
+    {"el": "cursor", "keys": [[0, {"pos": [-11, -8, 14]}], [0.3, {"pos": [-11, -8, 14], "down": 1}], [0.8, {"pos": [10, -10, 14], "down": 1}], [1.2, {"pos": [12, 9, 8], "down": 1}], [1.7, {"pos": [-9, 10, 8], "down": 1}], [1.8, {"pos": [-9, 10, 8]}], [2.6, {"pos": [9, -6, 4], "down": 1}], [3.6, {"pos": [12, 6, 3]}], [4.2, {"pos": [16, -14, 4]}]]}
+   ],
+   "steps": [
+    {"to": 1.8, "caption": "Drag a lasso round the points"},
+    {"to": 3.6, "caption": "{fixed:shift} with the drag adds more"},
+    {"to": 5.0, "caption": "Keep, delete or copy the region"}
+   ]
+  },
+  {
+   "id": "cloud.sliceSketch", "duration": 4.8, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 700, "px": 0.9, "band": [6, 0.6], "flatten": true},
+    {"el": "circle", "center": [0, 0, 6], "r": 8, "plane": "xy", "color": "sel", "width": 2, "from": 2.0, "keys": [[2.0, {"progress": 0}], [3.2, {"progress": 1}]]},
+    {"el": "cursor", "keys": [[0, {"pos": [16, -14, 0]}], [0.8, {"pos": [8, 0, 6], "click": 1}], [1.6, {"pos": [16, -14, 4]}]]},
+    {"el": "chip", "screen": [0.04, 0.08], "text": "Slice to sketch", "icon": "sketch", "from": 1.0, "to": 2.2}
+   ],
+   "steps": [
+    {"to": 1.0, "caption": "Select a slice"},
+    {"to": 3.2, "caption": "Its points become lines of a new sketch"},
+    {"to": 4.8, "caption": "Fit arcs and dimensions to them"}
+   ]
+  },
+  {
+   "id": "cloud.colorBy", "duration": 4.8, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "r": 8, "h": 12, "n": 420, "color": "fg2", "keys": [[1.4, {"color": "fg2"}], [1.5, {"color": "blue"}], [2.9, {"color": "blue"}], [3.0, {"color": "green"}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 140, "title": "Colour points by", "rows": [["Scan colours", ""], ["Normals", ""], ["Intensity or deviation", ""], ["Body colour", ""]], "from": 0.2, "to": 3.6}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Choose what the points are coloured by"},
+    {"to": 3.0, "caption": "Normals, or the scan's own colours"},
+    {"to": 4.8, "caption": "Intensity, or the deviation from a model"}
+   ]
+  },
+  {
+   "id": "cloud.edit", "duration": 5.0, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cursor", "keys": [[0, {"pos": [14, -12, 2]}], [0.8, {"pos": [2, 0, 0.5]}], [1.0, {"pos": [2, 0, 0.5]}]]},
+    {"el": "cursor", "keys": [[1.0, {"pos": [2, 0, 0.5], "click": 1}], [1.25, {"pos": [2, 0, 0.5], "click": 1}], [2.2, {"pos": [-4, -2, 0.5]}], [3.4, {"pos": [4, 1, 0.5], "down": 1}], [4.2, {"pos": [6, 0, 0.5]}]], "from": 1.0},
+    {"el": "chip", "screen": [0.04, 0.08], "text": "Edit points", "from": 1.4},
+    {"el": "circle", "center": [-4, -2, 0.5], "r": 3.2, "plane": "xy", "color": "white", "width": 1.6, "from": 2.2, "keys": [[2.2, {"center": [-4, -2, 0.5]}], [3.4, {"center": [4, 1, 0.5]}], [4.2, {"center": [6, 0, 0.5]}]]},
+    {"el": "cloud", "shape": "plate", "at": [0, 0, 0], "w": 7, "d": 6, "n": 90, "color": "fg", "keys": [[3.0, {"offset": [0, 0, 0]}], [3.8, {"offset": [0, 0, 1.6]}]], "from": 2.9}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Double-click a point cloud"},
+    {"to": 3.0, "caption": "Its Edit points tab and brushes open"},
+    {"to": 5.0, "caption": "Drag a brush over the points; Finish keeps the changes"}
+   ]
+  },
+  {
+   "id": "design.cloud_edit", "duration": 4.8, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [0, 0, 0], "w": 7, "d": 6, "n": 90, "color": "amber", "keys": [[1.2, {"offset": [0, 0, 0]}], [2.2, {"offset": [0, 0, 1.6]}]], "from": 1.0},
+    {"el": "cursor", "keys": [[0, {"pos": [14, -12, 2]}], [0.6, {"pos": [0, 0, 0.5]}], [1.0, {"pos": [0, 0, 0.5]}]]},
+    {"el": "chip", "screen": [0.04, 0.08], "text": "Step EditPoints1", "from": 2.6},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Edit point cloud", "rows": [["Point cloud", "Scan"], ["Changes", "2 140 moved"]], "from": 2.6}
+   ],
+   "steps": [
+    {"to": 1.0, "caption": "Select the point cloud"},
+    {"to": 2.6, "caption": "Change its points in the Edit points mode"},
+    {"to": 4.8, "caption": "One step keeps only what changed"}
+   ]
+  },
+  {
+   "id": "cloud.edit.finish", "duration": 4.0, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [1, 0, 1.4], "w": 7, "d": 6, "n": 90, "color": "fg"},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Edit point cloud", "rows": [["Moved", "2 140"], ["Added", "3"]], "from": 0.1, "to": 1.9, "button": "Finish", "press": 1.4},
+    {"el": "cursor", "keys": [[0.2, {"screen": [0.4, 0.5]}], [1.2, {"screen": [0.12, 0.26]}], [1.4, {"screen": [0.12, 0.26], "click": 1}]]},
+    {"el": "chip", "screen": [0.04, 0.08], "text": "Step EditPoints1", "from": 2.0},
+    {"el": "chip", "screen": [0.36, 0.86], "text": "Point cloud edited", "from": 2.2}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Finish the edit"},
+    {"to": 4.0, "caption": "Its strokes become one undoable step"}
+   ]
+  },
+  {
+   "id": "cloud.edit.cancel", "duration": 4.2, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [1, 0, 1.4], "w": 7, "d": 6, "n": 90, "color": "fg", "to": 2.4},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Edit point cloud", "rows": [["Moved", "2 140"]], "from": 0.1, "to": 1.6, "button": "Cancel", "press": 1.2},
+    {"el": "cursor", "keys": [[0.2, {"screen": [0.4, 0.5]}], [1.0, {"screen": [0.12, 0.26]}], [1.2, {"screen": [0.12, 0.26], "click": 1}], [2.0, {"screen": [0.5, 0.86]}], [2.3, {"screen": [0.5, 0.86], "click": 1}]]},
+    {"el": "chip", "screen": [0.36, 0.86], "text": "Discard the changes?", "from": 1.4, "to": 2.4}
+   ],
+   "steps": [
+    {"to": 1.4, "caption": "Cancel the edit"},
+    {"to": 4.2, "caption": "Discard: the points are as they were"}
+   ]
+  },
+  {
+   "id": "cloud.edit.pull", "duration": 4.8, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "circle", "center": [-6, -2, 0.5], "r": 3.2, "plane": "xy", "color": "white", "width": 1.6, "from": 0.2, "keys": [[0.3, {"center": [-6, -2, 0.5]}], [1.0, {"center": [-2, 0, 0.5]}], [1.7, {"center": [2, 1, 0.5]}], [2.3, {"center": [5, 0, 0.5]}]]},
+    {"el": "cursor", "keys": [[0.3, {"pos": [-6, -2, 0.5]}], [1.0, {"pos": [-2, 0, 0.5], "down": 1}], [1.7, {"pos": [2, 1, 0.5], "down": 1}], [2.3, {"pos": [5, 0, 0.5], "down": 1}], [3.0, {"pos": [9, -4, 1]}]]},
+    {"el": "cloud", "shape": "plate", "at": [-2, 0, 0], "w": 9, "d": 5, "n": 110, "color": "fg", "keys": [[0.4, {"offset": [0, 0, 0]}], [2.3, {"offset": [0, 0, 2.2]}], [3.2, {"offset": [0, 0, 2.2]}], [4.2, {"offset": [0, 0, -1.2]}]]},
+    {"el": "key", "fixed": "ctrl", "press": 3.3}
+   ],
+   "steps": [
+    {"to": 2.3, "caption": "Drag the brush over the points"},
+    {"to": 3.2, "caption": "They come out of the surface, most at its middle"},
+    {"to": 4.8, "caption": "{fixed:ctrl} held pushes them in"}
+   ]
+  },
+  {
+   "id": "cloud.edit.smooth", "duration": 4.4, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [-1, 0, 0.6], "w": 8, "d": 5, "n": 60, "color": "fg", "to": 2.0},
+    {"el": "cloud", "shape": "plate", "at": [-1, 0, 0], "w": 8, "d": 5, "n": 60, "color": "fg", "from": 2.0},
+    {"el": "circle", "center": [-6, -2, 0.5], "r": 3.2, "plane": "xy", "color": "white", "width": 1.6, "from": 0.2, "keys": [[0.3, {"center": [-6, -2, 0.5]}], [1.0, {"center": [-2, 0, 0.5]}], [1.7, {"center": [2, 1, 0.5]}], [2.3, {"center": [5, 0, 0.5]}]]},
+    {"el": "cursor", "keys": [[0.3, {"pos": [-6, -2, 0.5]}], [1.0, {"pos": [-2, 0, 0.5], "down": 1}], [1.7, {"pos": [2, 1, 0.5], "down": 1}], [2.3, {"pos": [5, 0, 0.5], "down": 1}], [3.0, {"pos": [9, -4, 1]}]]}
+   ],
+   "steps": [
+    {"to": 2.0, "caption": "Drag over rough points"},
+    {"to": 4.4, "caption": "They settle onto their surface"}
+   ]
+  },
+  {
+   "id": "cloud.edit.erase", "duration": 4.2, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [0, 0, 1.0], "w": 9, "d": 5, "n": 50, "color": "red", "to": 2.5},
+    {"el": "circle", "center": [-6, -2, 0.5], "r": 3.2, "plane": "xy", "color": "red", "width": 1.6, "from": 0.2, "keys": [[0.3, {"center": [-6, -2, 0.5]}], [1.0, {"center": [-2, 0, 0.5]}], [1.7, {"center": [2, 1, 0.5]}], [2.3, {"center": [5, 0, 0.5]}]]},
+    {"el": "cursor", "keys": [[0.3, {"pos": [-6, -2, 0.5]}], [1.0, {"pos": [-2, 0, 0.5], "down": 1}], [1.7, {"pos": [2, 1, 0.5], "down": 1}], [2.3, {"pos": [5, 0, 0.5], "down": 1}], [3.0, {"pos": [9, -4, 1]}]]}
+   ],
+   "steps": [
+    {"to": 2.4, "caption": "Drag the brush over stray points"},
+    {"to": 4.2, "caption": "They are gone when the stroke ends"}
+   ]
+  },
+  {
+   "id": "cloud.edit.add", "duration": 4.4, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 600, "color": "fg2"},
+    {"el": "cursor", "keys": [[0, {"pos": [12, -10, 1]}], [0.8, {"pos": [-3, 0, 0.2]}], [1.0, {"pos": [-3, 0, 0.2], "click": 1}], [1.8, {"pos": [-2, 0, 0.2], "down": 1}], [3.0, {"pos": [4, 0, 0.2], "down": 1}], [3.2, {"pos": [4, 0, 0.2]}]]},
+    {"el": "cloud", "shape": "plate", "at": [-3, 0, 0.1], "w": 0.4, "d": 0.4, "n": 1, "color": "amber", "px": 2.2, "from": 1.0},
+    {"el": "cloud", "shape": "plate", "at": [1, 0, 0.1], "w": 6, "d": 0.4, "n": 8, "color": "amber", "px": 2.2, "from": 3.0}
+   ],
+   "steps": [
+    {"to": 1.2, "caption": "Click on the surface: one point there"},
+    {"to": 4.4, "caption": "Drag: a row of points closes a gap"}
+   ]
+  },
+  {
+   "id": "cloud.edit.paint", "duration": 4.6, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [-0.5, 0, 0.05], "w": 10, "d": 5, "n": 120, "color": "amber", "from": 0.6},
+    {"el": "circle", "center": [-6, -2, 0.5], "r": 3.2, "plane": "xy", "color": "amber", "width": 1.6, "from": 0.2, "keys": [[0.3, {"center": [-6, -2, 0.5]}], [1.0, {"center": [-2, 0, 0.5]}], [1.7, {"center": [2, 1, 0.5]}], [2.3, {"center": [5, 0, 0.5]}]]},
+    {"el": "cursor", "keys": [[0.3, {"pos": [-6, -2, 0.5]}], [1.0, {"pos": [-2, 0, 0.5], "down": 1}], [1.7, {"pos": [2, 1, 0.5], "down": 1}], [2.3, {"pos": [5, 0, 0.5], "down": 1}], [3.0, {"pos": [9, -4, 1]}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Edit point cloud", "rows": [["Selected", "4 812"]], "from": 2.4, "button": "Delete these", "press": 3.6},
+    {"el": "key", "command": "edit.delete", "press": 3.6}
+   ],
+   "steps": [
+    {"to": 2.4, "caption": "Paint over the points"},
+    {"to": 3.4, "caption": "They are highlighted and counted"},
+    {"to": 4.6, "caption": "Delete them, or keep only them"}
+   ]
+  },
+  {
+   "id": "cloud.edit.box", "duration": 4.2, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "poly", "points": [[-8, -6, 0.5], [6, -6, 0.5], [6, 5, 0.5], [-8, 5, 0.5]], "closed": true, "color": "amber", "dash": [3, 2], "from": 0.3, "to": 1.9, "keys": [[0.3, {"progress": 0}], [1.7, {"progress": 1}]]},
+    {"el": "cloud", "shape": "plate", "at": [-1, -0.5, 0.05], "w": 13, "d": 10, "n": 200, "color": "amber", "from": 1.9},
+    {"el": "cursor", "keys": [[0, {"pos": [-12, -8, 1]}], [0.3, {"pos": [-8, -6, 0.5], "down": 1}], [1.7, {"pos": [6, 5, 0.5], "down": 1}], [2.2, {"pos": [10, 8, 1]}]]}
+   ],
+   "steps": [
+    {"to": 1.9, "caption": "Drag a box over the points"},
+    {"to": 4.2, "caption": "The points inside are selected"}
+   ]
+  },
+  {
+   "id": "cloud.edit.lasso", "duration": 4.2, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "poly", "points": [[-8, -4, 0.5], [3, -7, 0.5], [7, 2, 0.5], [-2, 6, 0.5]], "closed": true, "color": "amber", "dash": [3, 2], "from": 0.3, "to": 2.0, "keys": [[0.3, {"progress": 0}], [1.8, {"progress": 1}]]},
+    {"el": "cloud", "shape": "plate", "at": [0, -0.5, 0.05], "w": 11, "d": 9, "n": 160, "color": "amber", "from": 2.0},
+    {"el": "cursor", "keys": [[0, {"pos": [-12, -6, 1]}], [0.3, {"pos": [-8, -4, 0.5], "down": 1}], [0.8, {"pos": [3, -7, 0.5], "down": 1}], [1.3, {"pos": [7, 2, 0.5], "down": 1}], [1.8, {"pos": [-2, 6, 0.5], "down": 1}], [2.3, {"pos": [-10, 8, 1]}]]}
+   ],
+   "steps": [
+    {"to": 2.0, "caption": "Drag a lasso round the points"},
+    {"to": 4.2, "caption": "The points inside are selected"}
+   ]
+  },
+  {
+   "id": "cloud.edit.grow", "duration": 4.6, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "cloud", "r": 3, "h": 6, "n": 160, "at": [8, 4, 0], "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [-4, -1, 0.05], "w": 12, "d": 12, "n": 220, "color": "amber", "pivot": [-4, -1, 0], "keys": [[1.0, {"scale": 0.15}], [2.6, {"scale": 1}]], "from": 1.0},
+    {"el": "cursor", "keys": [[0, {"pos": [12, -10, 1]}], [0.8, {"pos": [-4, -1, 0.2]}], [1.0, {"pos": [-4, -1, 0.2], "click": 1}], [2.8, {"pos": [-6, -8, 1]}]]},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Grow region", "rows": [["Surface bends at most", "10°"], ["Off its surface at most", "0.05 mm"]], "from": 0.2}
+   ],
+   "steps": [
+    {"to": 1.0, "caption": "Click a point of the surface"},
+    {"to": 2.8, "caption": "The selection spreads over it"},
+    {"to": 4.6, "caption": "And stops at its edges"}
+   ]
+  },
+  {
+   "id": "cloud.edit.deleteSelected", "duration": 4.0, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 600, "color": "fg2"},
+    {"el": "cloud", "shape": "plate", "at": [-1, 0, 0.05], "w": 10, "d": 6, "n": 120, "color": "amber", "to": 1.6},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Edit point cloud", "rows": [["Selected", "4 812"]], "from": 0.1, "to": 1.8, "button": "Delete these", "press": 1.4},
+    {"el": "key", "command": "edit.delete", "press": 1.4},
+    {"el": "cursor", "keys": [[0.2, {"screen": [0.45, 0.55]}], [1.1, {"screen": [0.12, 0.26]}], [1.4, {"screen": [0.12, 0.26], "click": 1}], [2.6, {"screen": [0.5, 0.6]}]]}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Delete the selected points"},
+    {"to": 4.0, "caption": "One stroke: Undo brings them back"}
+   ]
+  },
+  {
+   "id": "cloud.edit.keepSelected", "duration": 4.0, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 600, "color": "fg2", "to": 1.6},
+    {"el": "cloud", "shape": "plate", "at": [-1, 0, 0.05], "w": 10, "d": 6, "n": 120, "color": "amber"},
+    {"el": "card", "screen": [0.03, 0.06], "w": 150, "title": "Edit point cloud", "rows": [["Selected", "4 812"]], "from": 0.1, "to": 1.8, "button": "Keep only these", "press": 1.4},
+    {"el": "cursor", "keys": [[0.2, {"screen": [0.45, 0.55]}], [1.1, {"screen": [0.12, 0.26]}], [1.4, {"screen": [0.12, 0.26], "click": 1}], [2.6, {"screen": [0.5, 0.6]}]]}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Keep only the selected points"},
+    {"to": 4.0, "caption": "The rest of the scan is deleted"}
+   ]
+  },
+  {
+   "id": "cloud.edit.smaller", "duration": 3.6, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "circle", "center": [0, 0, 0.5], "r": 5, "plane": "xy", "color": "white", "width": 1.6, "keys": [[0.9, {"r": 5}], [1.2, {"r": 4}], [2.0, {"r": 4}], [2.3, {"r": 3.2}]]},
+    {"el": "key", "command": "cloud.edit.smaller", "press": 0.9},
+    {"el": "key", "command": "cloud.edit.smaller", "press": 2.0}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Press it: the brush gets smaller"},
+    {"to": 3.6, "caption": "A fifth smaller each time"}
+   ]
+  },
+  {
+   "id": "cloud.edit.larger", "duration": 3.6, "view": "iso", "extent": [-20, -12, 20, 18],
+   "items": [
+    {"use": "isoScene", "args": {"area": [-18, -14, 18, 14]}},
+    {"el": "cloud", "shape": "plate", "w": 28, "d": 20, "n": 700, "color": "fg2"},
+    {"el": "circle", "center": [0, 0, 0.5], "r": 3.2, "plane": "xy", "color": "white", "width": 1.6, "keys": [[0.9, {"r": 3.2}], [1.2, {"r": 4}], [2.0, {"r": 4}], [2.3, {"r": 5}]]},
+    {"el": "key", "command": "cloud.edit.larger", "press": 0.9},
+    {"el": "key", "command": "cloud.edit.larger", "press": 2.0}
+   ],
+   "steps": [
+    {"to": 1.5, "caption": "Press it: the brush gets larger"},
+    {"to": 3.6, "caption": "A quarter larger each time"}
+   ]
+  },
+  {
+   "id": "design.layFlat",
+   "duration": 4.8,
+   "view": "iso",
+   "items": [
+    {
+     "use": "isoScene",
+     "args": {
+      "area": [
+       -20,
+       -14,
+       20,
+       14
+      ]
+     }
+    },
+    {
+     "el": "plane",
+     "plane": "xy",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "size": [
+      36,
+      26
+     ],
+     "color": "fg2",
+     "fillOpacity": 0.08
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       -7,
+       -5,
+       14,
+       10
+      ]
+     },
+     "height": 5,
+     "tone": "sel",
+     "toneAmount": 0,
+     "pivot": [
+      0,
+      0,
+      0
+     ],
+     "keys": [
+      [
+       0,
+       {
+        "offset": [
+         0,
+         0,
+         9
+        ],
+        "rot": 35
+       }
+      ],
+      [
+       0.9,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       2.2,
+       {
+        "offset": [
+         0,
+         0,
+         9
+        ],
+        "rot": 35
+       }
+      ],
+      [
+       3.4,
+       {
+        "offset": [
+         0,
+         0,
+         0
+        ],
+        "rot": 0
+       }
+      ],
+      [
+       4.4,
+       {
+        "toneAmount": 0
+       }
+      ]
+     ]
+    },
+    {
+     "el": "key",
+     "fixed": "enter",
+     "press": 3.9,
+     "from": 3.65,
+     "to": 4.4
+    },
+    {
+     "el": "cursor",
+     "keys": [
+      [
+       0,
+       {
+        "pos": [
+         18,
+         -12,
+         0
+        ]
+       }
+      ],
+      [
+       0.9,
+       {
+        "pos": [
+         3,
+         -2,
+         14
+        ],
+        "click": 1
+       }
+      ],
+      [
+       1.9,
+       {
+        "pos": [
+         -2,
+         -6,
+         9
+        ],
+        "click": 1
+       }
+      ],
+      [
+       3.0,
+       {
+        "pos": [
+         14,
+         -12,
+         4
+        ]
+       }
+      ]
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "to": 1.2,
+     "caption": "Select the body and start Lay flat"
+    },
+    {
+     "to": 2.4,
+     "caption": "Click the face that goes on the bed"
+    },
+    {
+     "to": 4.8,
+     "caption": "It turns face down onto the bed; {fixed:enter} keeps it"
+    }
+   ]
+  },
+  {
+   "id": "design.drop_to_bed",
+   "duration": 4.0,
+   "view": "iso",
+   "items": [
+    {
+     "use": "isoScene",
+     "args": {
+      "area": [
+       -20,
+       -14,
+       20,
+       14
+      ]
+     }
+    },
+    {
+     "el": "plane",
+     "plane": "xy",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "size": [
+      36,
+      26
+     ],
+     "color": "fg2",
+     "fillOpacity": 0.08
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       -6,
+       -4,
+       12,
+       8
+      ]
+     },
+     "height": 6,
+     "tone": "sel",
+     "toneAmount": 0,
+     "keys": [
+      [
+       0,
+       {
+        "offset": [
+         0,
+         0,
+         10
+        ]
+       }
+      ],
+      [
+       0.8,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       1.8,
+       {
+        "offset": [
+         0,
+         0,
+         10
+        ]
+       }
+      ],
+      [
+       2.8,
+       {
+        "offset": [
+         0,
+         0,
+         0
+        ]
+       }
+      ],
+      [
+       3.6,
+       {
+        "toneAmount": 0
+       }
+      ]
+     ]
+    },
+    {
+     "el": "key",
+     "fixed": "enter",
+     "press": 2.0,
+     "from": 1.75,
+     "to": 2.5
+    },
+    {
+     "el": "cursor",
+     "keys": [
+      [
+       0,
+       {
+        "pos": [
+         18,
+         -12,
+         0
+        ]
+       }
+      ],
+      [
+       0.8,
+       {
+        "pos": [
+         1,
+         -1,
+         16
+        ],
+        "click": 1
+       }
+      ],
+      [
+       2.2,
+       {
+        "pos": [
+         14,
+         -10,
+         6
+        ]
+       }
+      ]
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "to": 1.4,
+     "caption": "Select the bodies above (or below) the bed"
+    },
+    {
+     "to": 4.0,
+     "caption": "{fixed:enter}: each moves down until it stands on Z = 0"
+    }
+   ]
+  },
+  {
+   "id": "design.split_parts",
+   "duration": 4.0,
+   "view": "iso",
+   "items": [
+    {
+     "use": "isoScene",
+     "args": {
+      "area": [
+       -20,
+       -14,
+       20,
+       14
+      ]
+     }
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       -12,
+       -5,
+       10,
+       10
+      ]
+     },
+     "height": 6,
+     "tone": "sel",
+     "toneAmount": 0,
+     "keys": [
+      [
+       0.8,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       2.4,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       3.4,
+       {
+        "toneAmount": 0
+       }
+      ]
+     ]
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       3,
+       -4,
+       8,
+       8
+      ]
+     },
+     "height": 9,
+     "tone": "sel",
+     "toneAmount": 0,
+     "keys": [
+      [
+       0.8,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       2.3,
+       {
+        "toneAmount": 0.35
+       }
+      ]
+     ],
+     "to": 2.4,
+     "fade": 0
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       3,
+       -4,
+       8,
+       8
+      ]
+     },
+     "height": 9,
+     "tone": "amber",
+     "toneAmount": 0.35,
+     "keys": [
+      [
+       2.4,
+       {
+        "offset": [
+         0,
+         0,
+         0
+        ]
+       }
+      ],
+      [
+       3.0,
+       {
+        "offset": [
+         3,
+         0,
+         0
+        ]
+       }
+      ],
+      [
+       3.4,
+       {
+        "toneAmount": 0
+       }
+      ]
+     ],
+     "from": 2.4,
+     "fade": 0
+    },
+    {
+     "el": "key",
+     "fixed": "enter",
+     "press": 2.2,
+     "from": 1.9500000000000002,
+     "to": 2.7
+    },
+    {
+     "el": "cursor",
+     "keys": [
+      [
+       0,
+       {
+        "pos": [
+         18,
+         -12,
+         0
+        ]
+       }
+      ],
+      [
+       0.8,
+       {
+        "pos": [
+         -7,
+         0,
+         6
+        ],
+        "click": 1
+       }
+      ],
+      [
+       2.4,
+       {
+        "pos": [
+         16,
+         -10,
+         6
+        ]
+       }
+      ]
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "to": 1.4,
+     "caption": "Select a mesh of several separate pieces"
+    },
+    {
+     "to": 4.0,
+     "caption": "{fixed:enter}: each piece becomes a body of its own"
+    }
+   ]
+  },
+  {
+   "id": "design.mesh_repair",
+   "duration": 4.4,
+   "view": "iso",
+   "items": [
+    {
+     "use": "isoScene",
+     "args": {
+      "area": [
+       -20,
+       -14,
+       20,
+       14
+      ]
+     }
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       -8,
+       -6,
+       16,
+       12
+      ]
+     },
+     "height": 8,
+     "tone": "amber",
+     "toneAmount": 0.35,
+     "to": 2.6,
+     "fade": 0.2
+    },
+    {
+     "el": "plane",
+     "plane": "xy",
+     "center": [
+      2,
+      1,
+      8
+     ],
+     "size": [
+      6,
+      5
+     ],
+     "color": "amber",
+     "fillOpacity": 0.5,
+     "to": 2.6,
+     "fade": 0.2
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "rect": [
+       -8,
+       -6,
+       16,
+       12
+      ]
+     },
+     "height": 8,
+     "tone": "sel",
+     "toneAmount": 0.35,
+     "keys": [
+      [
+       2.6,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       3.8,
+       {
+        "toneAmount": 0
+       }
+      ]
+     ],
+     "from": 2.6,
+     "fade": 0.2
+    },
+    {
+     "el": "key",
+     "fixed": "enter",
+     "press": 2.4,
+     "from": 2.15,
+     "to": 2.9
+    },
+    {
+     "el": "cursor",
+     "keys": [
+      [
+       0,
+       {
+        "pos": [
+         18,
+         -12,
+         0
+        ]
+       }
+      ],
+      [
+       0.8,
+       {
+        "pos": [
+         -4,
+         -2,
+         8
+        ],
+        "click": 1
+       }
+      ],
+      [
+       2.6,
+       {
+        "pos": [
+         15,
+         -10,
+         6
+        ]
+       }
+      ]
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "to": 1.4,
+     "caption": "Select a mesh with a hole or flipped triangles"
+    },
+    {
+     "to": 2.6,
+     "caption": "The panel says what is wrong with it"
+    },
+    {
+     "to": 4.4,
+     "caption": "{fixed:enter}: welded, turned outward and closed"
+    }
+   ]
+  },
+  {
+   "id": "design.mesh_simplify",
+   "duration": 4.2,
+   "view": "iso",
+   "items": [
+    {
+     "use": "isoScene",
+     "args": {
+      "area": [
+       -18,
+       -14,
+       18,
+       14
+      ]
+     }
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "points": [
+       [
+        9.0,
+        0.0
+       ],
+       [
+        8.77,
+        2.0
+       ],
+       [
+        8.11,
+        3.9
+       ],
+       [
+        7.04,
+        5.61
+       ],
+       [
+        5.61,
+        7.04
+       ],
+       [
+        3.9,
+        8.11
+       ],
+       [
+        2.0,
+        8.77
+       ],
+       [
+        0.0,
+        9.0
+       ],
+       [
+        -2.0,
+        8.77
+       ],
+       [
+        -3.9,
+        8.11
+       ],
+       [
+        -5.61,
+        7.04
+       ],
+       [
+        -7.04,
+        5.61
+       ],
+       [
+        -8.11,
+        3.9
+       ],
+       [
+        -8.77,
+        2.0
+       ],
+       [
+        -9.0,
+        0.0
+       ],
+       [
+        -8.77,
+        -2.0
+       ],
+       [
+        -8.11,
+        -3.9
+       ],
+       [
+        -7.04,
+        -5.61
+       ],
+       [
+        -5.61,
+        -7.04
+       ],
+       [
+        -3.9,
+        -8.11
+       ],
+       [
+        -2.0,
+        -8.77
+       ],
+       [
+        -0.0,
+        -9.0
+       ],
+       [
+        2.0,
+        -8.77
+       ],
+       [
+        3.9,
+        -8.11
+       ],
+       [
+        5.61,
+        -7.04
+       ],
+       [
+        7.04,
+        -5.61
+       ],
+       [
+        8.11,
+        -3.9
+       ],
+       [
+        8.77,
+        -2.0
+       ]
+      ]
+     },
+     "height": 8,
+     "tone": "sel",
+     "toneAmount": 0,
+     "keys": [
+      [
+       0.8,
+       {
+        "toneAmount": 0.35
+       }
+      ]
+     ],
+     "to": 2.4,
+     "fade": 0.3
+    },
+    {
+     "el": "solid",
+     "profile": {
+      "points": [
+       [
+        9.0,
+        0.0
+       ],
+       [
+        7.28,
+        5.29
+       ],
+       [
+        2.78,
+        8.56
+       ],
+       [
+        -2.78,
+        8.56
+       ],
+       [
+        -7.28,
+        5.29
+       ],
+       [
+        -9.0,
+        0.0
+       ],
+       [
+        -7.28,
+        -5.29
+       ],
+       [
+        -2.78,
+        -8.56
+       ],
+       [
+        2.78,
+        -8.56
+       ],
+       [
+        7.28,
+        -5.29
+       ]
+      ]
+     },
+     "height": 8,
+     "tone": "sel",
+     "toneAmount": 0.35,
+     "keys": [
+      [
+       2.4,
+       {
+        "toneAmount": 0.35
+       }
+      ],
+      [
+       3.6,
+       {
+        "toneAmount": 0
+       }
+      ]
+     ],
+     "from": 2.4,
+     "fade": 0.3
+    },
+    {
+     "el": "key",
+     "fixed": "enter",
+     "press": 2.2,
+     "from": 1.9500000000000002,
+     "to": 2.7
+    },
+    {
+     "el": "cursor",
+     "keys": [
+      [
+       0,
+       {
+        "pos": [
+         16,
+         -12,
+         0
+        ]
+       }
+      ],
+      [
+       0.8,
+       {
+        "pos": [
+         3,
+         -3,
+         8
+        ],
+        "click": 1
+       }
+      ],
+      [
+       2.4,
+       {
+        "pos": [
+         15,
+         -10,
+         6
+        ]
+       }
+      ]
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "to": 1.4,
+     "caption": "Select the mesh and choose how far: a percent, a count or a tolerance"
+    },
+    {
+     "to": 4.2,
+     "caption": "{fixed:enter}: fewer triangles, the same shape"
+    }
    ]
   }
  ]

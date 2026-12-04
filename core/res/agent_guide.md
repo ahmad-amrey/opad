@@ -1,7 +1,9 @@
 # OPAD agent guide
 
 What an agent needs to model in OPAD and cannot read from the tool schemas. The same text is served by both MCP
-servers as the resource `opad://guide/agent` and by `live_diagnostics` with `include_guide: true`.
+servers as the resource `opad://guide/agent`, each `##` section as `opad://guide/agent#<id>` (the heading in lower case,
+words joined by `-`: `opad://guide/agent#units-and-expressions`). `live_diagnostics` with `include_guide: true` lists the
+sections; `guide_section: "<id>"` returns one, `"all"` the whole guide.
 
 ## Units and expressions
 
@@ -21,6 +23,15 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   there: multiply it by `1 rad` or `1 deg`. A power must give a whole power of length: `(x / 1 mm)^1.5`, not `x^1.5`.
 - Parameters (`param`) are named expressions; `param` with `rename` renames one and rewrites every expression that
   uses it. A change regenerates what depends on it, and only that.
+- Sketch dimensions have document-wide names `d1`, `d2`, `d3`...: one number across every sketch, given in the order the
+  dimensions are made and never given again (a deleted dimension's number stays taken). Any numeric input may name one:
+  a feature's value (`"distance": "d3 / 2"`), a parameter (`"half": "d1 / 2"`), another sketch's dimension. It stands
+  for the value as its sketch solved it, and an edit of that dimension regenerates exactly what names it. A dimension of
+  a sketch later in the timeline than the one asking is refused (d7 is a dimension of "Sketch3", which comes later in
+  the timeline), as is one that names itself through others; a deleted dimension or sketch makes the feature that names
+  it fail with that reason (d4 was deleted from "Sketch2"), keeping its last result until the name is fixed.
+  `d` followed by digits is reserved: a parameter cannot be called so. `sketch_details` gives each dimension's `name`;
+  `sketch`, `sketch_edit` and `sketch_tool` return `dimension_names` (constraint id -> name) for what they made.
 
 ## Identifiers and results
 
@@ -81,7 +92,12 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
 - Curves share points by id: two lines meeting at point 3 are joined; no coincident constraint is needed.
 - Constraints, `refs` lists ids: `coincident horizontal vertical parallel perpendicular collinear tangent equal
   concentric midpoint symmetric fix smooth curvature`; dimensions `distance hdistance vdistance radius diameter angle
-  arc_length` take `value` (mm, or radians for angles) and optionally `expr` (`"width / 2"`), which then drives it.
+  arc_length major_radius minor_radius` take `value` (mm, or radians for angles) and optionally `expr` (`"width / 2"`,
+  `"d2 * 2"`), which then drives it. Each takes its document-wide name (`d<N>`, see Units and expressions), the next free
+  numbers in the order the constraints are listed (`d1`, `d2`... in a document without any), so a sketch's own
+  expressions may name them; when unsure, add the `expr` in a later `sketch_edit` with the names `dimension_names`
+  gave. A constraint's id is not its name. An ellipse is dimensioned by `major_radius` and `minor_radius`
+  (`[ellipse]`), not `radius`.
 - `smooth` (G2) and `curvature` join a spline's end to another spline, a line, a circle or an arc: smooth puts the end on
   it, along it and bending as it does, curvature only bends it so (straight by a line); `tangent` takes a spline too.
   These take open control-point splines of degree 2 or more (`degree` given), not fit splines. Both curves move as
@@ -91,6 +107,10 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   its coordinate from the sketch origin, signed: two of them fix a point at (expression, expression).
 - A change the solver cannot satisfy is refused; nothing is over-constrained. `sketch_details` reports the degrees of
   freedom and the closed profiles.
+- `sketch_tool` mirror: about `inputs.axis` (a line id; else the line through `cx`, `cy` at half of `angle`).
+  `inputs.result`: `copy` (default, nothing ties it), `symmetric` (the copy held by symmetric constraints on its point
+  pairs, equal on circles; without an axis line a fixed construction line is made) or `flip` (the curves themselves are
+  reflected, their rigid groups along).
 
 ## Shapes
 
@@ -100,6 +120,10 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   `points`, `entities` and `constraints` it made (and for outline text the `profiles`: a point inside each letter).
 - Any point, entity or constraint without an `id` gets the next free one; `first_id` makes a shape's ids run
   consecutively from that number, so constraints in the same call can refer to them.
+- A pick's u or v, and the length options (`radius`, `diameter`, `width`, `height`, `distance`, `fillet`, `fillets`),
+  may be parameter expressions (`[["-w / 2", 0], ["w / 2", "h"]]`, `"radius": "r + 1 mm"`) as dimensions are. They are
+  evaluated once, when the sketch is made or edited: the curves keep the values, so add a dimension with `expr` where
+  the shape must follow a parameter later.
 - Kinds (picks, then options):
   - `point` [p]; `line` [a, b]; `circle` [centre] with `radius` or `diameter` (or [centre, point on it]);
   - `rect2` [corner, corner] and `rect_center` [centre, corner], axis-aligned; `rect3` [a, b, height point], turned;
@@ -155,10 +179,26 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   matched. Example: the four top edges of a box of height 20: `{"curve": "line", "at_plane": {"axis": "z", "value":
   20}}` with `"expect": 4`. `query_entities` returns what it matched as such a `rule`, ready to pass as an input; a
   feature given face/edge indices answers with a warning that points to it.
+- Rule values that are lengths (`radius_min/max`, `length_min/max`, `at_plane`'s value, `bounds` coordinates) may be
+  expressions of the parameters: `{"at_plane": {"axis": "z", "value": "height"}}` follows `height` when it changes.
+  `bounds_mode` "intersects" takes what reaches into the box, "outside" what stays wholly out of it (an arc that reaches
+  into the box is not outside, even when most of it is out), "not_inside" whatever is not wholly in it (default
+  "inside": wholly in it); the test is the entity's tight box. A `null` coordinate leaves that side open (`"min": [null,
+  null, 100]`). `length_min/max` (edges) and
+  `area_min/max` (faces, mm²) tell the outer and inner rim of a ring apart by size; `"loop": "inner"` picks the edges on
+  a hole of a face (a ring face's inner rim, a pocket's rim), `"outer"` every other edge.
+- `of_face` keeps the edges of the faces it names: a face index, or face filters (`{"normal": "+z", "at_plane":
+  {"axis": "z", "value": "height"}}`). With it, `loop` is those faces' own: `{"of_face": {"normal": "+z"}, "loop":
+  "outer"}` is the top face's outer rim (arcs and lines alike), `"inner"` the rims of its holes. Prefer it to a box
+  around the outline.
 - Recognised details as a rule (faces only): `"select": {"recognized": "hole", "diameter": 6, "through": true}` is
   every face of the body's holes of that size; also `fillet` (`radius`), `chamfer` (`distance`), `wall`
   (`thickness`), `boss`, `pocket`; hole `type` simple|counterbore|countersink, `depth`, `cb_diameter`,
   `cs_diameter`. `query_entities` takes the same keys in `filters`.
+- `query_entities` with `detail: "compact"` answers each item as its `ref` and a few rounded numbers (`curve` or
+  `surface`, `length` or `area`, `radius`, `start`/`end`, `center`, `normal`, `direction`, `point`: about a tenth of a full
+  item); the page's `reference` holds the body's `geometry` and `placement` once, the token of every item with its ref.
+  The live server counts those refs as given.
 - Live server: a face/edge/vertex input is accepted when the connection was given that reference (by
   `entity_details`, `query_entities`, the selection or a change list) and its body still has the same key and
   placement; otherwise put its token in the call's `references`. A token needs only `ref`, `geometry` and
@@ -169,6 +209,69 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   `{"feature": construction axis id}`, or written out: `{"direction": [x, y, z], "origin": [x, y, z]}` (origin
   optional).
 - The construction `plane` feature's `mode: "point_normal"` goes through `point` square to `normal` (any axis form).
+
+## Fitted references (meshes and scans)
+
+- A mesh body (STL, OBJ, 3MF, a 3D scan) has no exact faces or edges: its "faces" are triangles. Planes and axes on it
+  are fitted: `{"fit": {...}}` wherever a plane or an axis is taken (Align's from/to plane and line, Move's axis, a
+  sketch's plane, construction planes and axes, mirror, split, patterns).
+- Region from a seed: `{"fit": {"body": id, "seed": n, "tolerance": "10 deg"}}`; `seed` is a triangle index (the `n`
+  of `<body>/face/<n>`, e.g. from the live selection). A flat grows while its facets face within the tolerance of the
+  region's mean normal (default 10 deg; noise is averaged out, a sharp edge stops it). Or name the triangles:
+  `"triangles": [n, [first, last], ...]`.
+- Points: `{"fit": {"points": [[x, y, z] | vertex refs (a mesh's `<body>/vertex/<n>` is its node), ...]}}`: 3 or more
+  for a plane (best fit, a stray point left out; its normal turns as the first three non-collinear points), 2 or more
+  for `"of": "line"`. With `"body"` the points move with that body.
+- Points by ordinal: `{"fit": {"body": id, "vertices": [n, [first, last], ...]}}` (node ordinals: a point cloud's points,
+  whose bodies have no triangles to grow a region on; a mesh's nodes too) fits a plane, a `normal` or a `line`.
+- Kinds (`"of"`): planes `plane` (default for a plane input) and `scan_axes`; axes `auto` (default for an axis input: a
+  round region's axis, else the flat's normal), `cylinder` (a hole or a boss: tolerance neighbour to neighbour, default
+  20 deg), `normal`, `wall` (a flat wall's long direction), `line` (points), `intersection` (`"planes": [plane, plane]`,
+  any plane forms, fitted ones too: where they meet).
+- `fit_reference` fits one now and returns it with its `result` plus `world` (origin, normal or dir, x, radius) and
+  `quality`: `rms_mm`, `max_mm`, `used` of `total`, `extent_mm` and `grade` good | fair | poor. Poor means the region is
+  not that shape (a curved region taken for a plane): pick elsewhere or lower the tolerance. Pass the returned ref on
+  as it is: a feature keeps `result` (with the body key it was fitted on) and never fits again while the mesh is the
+  same; a feature given a `fit` without one fits it and stores it.
+- Standing a scan on the axes: `scan_axes {body}` (a mesh or a point cloud) lists the candidates, never one guess:
+  `bases` with `kind`, quality and share. `method: "flats"`: flats found by mean shift of the area-weighted normals, the
+  ones the whole scan lies behind first, then by area. `method: "plane"` (no flat by the normals, as on a point cloud or
+  a scan with noisy normals): the dominant plane fitted by position (the densest band along the normals' main
+  direction, least median of squares, grown to its 3-sigma inliers, kept only when flat), then the principal
+  directions. `method: "pca"`: no plane either, the principal directions, the least spread first (the thin direction
+  stands up). Each base has its `outline` (`size_mm` of the outline's minimum-area rectangle seen square to the base,
+  `turn_deg` from the unsquared X to it, `unsquared_mm` the box the unsquared X gives; `squared: false` when the outline
+  has no one clear rectangle, round or oval, and X stays unsquared) and its X `turns`: with `x:
+  "outline"` (the default) the rectangle's long side and its quarter turns, then the wall directions; `x: "walls"` the
+  walls' main direction (else the longest direction) and its quarter turns. Squaring matters: a few degrees off adds
+  millimetres to every side of the part's box. `align_inputs` is a ready Align: `from_plane: {"fit": {"body", "of": "scan_axes",
+  "base": 0, "turn": 0, "origin": "auto", "x": "outline"}}` onto `{"base": "xy"}` with `"frame": true` (origin and X onto
+  the plane's too); its stored result keeps `outline`. Choose another with `base` / `turn` / `x`, `"flip": true` stands
+  it the other way up, `origin` "base" (centred, on its base) or "centre" (the box centre; a principal base's default).
+- Live server: a `seed` or `triangles` names no entity and needs no reference token (a triangle the user selected is
+  the `n` of its `<body>/face/<n>`); vertex refs in `points` do, as any vertex input, so pass coordinates there.
+- Align's `frame` (to a plane): the From plane's frame onto the To plane's, origin, normal and x; `offset` and `angle`
+  then lift and turn it about the To normal.
+
+## Meshes for printing
+
+- Mesh bodies (STL, OBJ, 3MF, PLY) are edited as meshes, never turned into solids: `scale` (meshes and solids; `mode`
+  factor | percent | axes (`factor_x/y/z`) | size (`size_x/y/z` mm, 0 keeps an axis; `lock` true scales all three by
+  the first given), of the picked bodies' box together; `about` origin | centre | bed: the middle of its bottom, it stays
+  on the bed), `mirror`, the patterns (`operation` new only) and `move` copies take meshes.
+- `combine` with a mesh among target and tools is a mesh Boolean: the result is a mesh (a solid target becomes one),
+  solids meshed at `tolerance` (0: automatic). A mesh with holes or non-manifold edges is refused: `mesh_repair` it first.
+- `split` on meshes: `keep` both | above | below (along the plane's normal); a closed mesh's cut is capped, an open one
+  (a scan) is clipped uncapped (result `uncapped`). `split_parts`: a mesh's disconnected shells (or a body's solids)
+  become bodies, the largest keeping the node.
+- `mesh_check` (read-only) per body: open edges and holes, non-manifold and flipped edges, degenerate and duplicate
+  triangles, self-intersections, `closed`, `printable`. `mesh_repair` {weld (mm), clean, orient, fill_holes,
+  max_hole_edges} stores its report (`repair`: before, after, counts) in the result; `mesh_simplify` {mode ratio
+  (percent) | count | tolerance (mm), keep_borders} reports before/after and the surface moved (`simplify`).
+- Print placement in the model: `drop_to_bed` {bodies, center} moves each body or component down (or up) until its
+  lowest point is at Z = 0 (placed as it is, nothing rebuilt). Lay flat is `align` with `from: "plane"` on the face that
+  goes down (a mesh triangle as a `fit` seed) onto `{"base": "xy"}`. Export-time placement (build_direction, drop_to_bed,
+  center_xy on an STL/3MF export) leaves the model as it is.
 
 ## Feature conventions
 
@@ -240,9 +343,17 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
 - A reference may name a step of an earlier batch on the same connection, when this batch has no step with that id
   (an id this batch defines is always its own step, so a reference to a later one is an error).
 - The batch's `parent` is the default component for every body its feature steps make; its `component` the default
-  component its feature and sketch steps are made in.
-- A failing step discards the whole batch and names the step; inputs and backward references are checked before
-  anything runs.
+  component its feature and sketch steps are made in. A step that makes no body (a fillet, a join) ignores the default
+  without a warning; it warns only when the step set body_name, color or parent itself.
+- A failing step discards the whole batch and names the step (`failed_step`; its receipt in `steps` has state `failed`
+  and the error); inputs and backward references are checked before anything runs. Every step's new and changed solids
+  must pass solid validation, as a single `feature` call's do, so an invalid body fails the step that made it even when
+  a later step would have used it up.
+- `validate: "final"` checks only the batch's end state, for a change that passes through a broken state (a cut moved
+  off the part and back, a parameter changed before the sketch that follows it): the steps record their regenerate
+  errors instead of failing (a step's result lists them in `errors`), and at the end every feature, sketch and parameter
+  must be as sound as before the batch and every changed solid valid. A failure there is `failed_step: "final"` with
+  `final_check.errors` naming each item that failed and why; it is still one atomic step, nothing is kept.
 
 ## History and files
 
@@ -253,6 +364,12 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   need `expected_revision` and `request_id`, and not during a transaction.
 - `export` inside a transaction writes its staged state; outside, the document. STEP files are reproducible: the
   header carries the document's last change time and the file's name, so the same document exports the same bytes.
+- Meshes for a printer (`stl`, `3mf`, `obj`, `ply`; world mm, 3MF and PLY with shared vertices): `build_direction`
+  (as `validate` print takes it: "+x".."-z" or [x, y, z], up from the bed) is turned to +Z, or `bed_face` (a face
+  reference) is laid down on the bed; `drop_to_bed` puts the lowest point at Z = 0 (the default once turned) and
+  `center_xy` the box's middle at X = Y = 0. Everything exported turns together; `per_body` STL files are dropped and
+  centred one by one. The result's `placement` gives `up`, `rotation` (3x3 rows), `translation` and the `bbox`
+  written (per file under `files`). Check first with `validate` print and the same `build_direction`.
 - Exploded views: `explode` lists the units (what moves together) and their moves at `t` (0 assembled, 1 exploded).
   `levels` is how deep components split (0 = all); `keep` holds a component together (a PCB), `split` spreads its
   parts beyond the level (screws), `groups` move node lists as one, small parts ride on what they touch; `mode`
@@ -296,6 +413,16 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   `master`): commits to them and merges into them are refused (`protected_branch`), pushes of them when the user set
   that. Do not ask to get around it: `git_branch_create` a branch of your own (it switches to it), commit there, push
   it, and tell the user it is ready to merge. A fast-forward `git_pull` of a protected branch is allowed.
+- `git_init` (live) on the document's folder refuses (`shared_folder`) when other files share it: ask the user, then
+  call it again with `own_folder: true` (the document moves into a new folder of its own first, `moved_to`) or
+  `own_folder: false` (the repository takes in the whole folder).
+- `git_init` writes OPAD's `.gitignore` block (an existing `.gitignore` keeps its own lines): by default the groups
+  `models` (exported STEP, IGES, STL, 3MF, OBJ, glTF, PLY, VRML), `drawings` (DXF, DWG, SVG, PDF), `images` (PNG),
+  `opad` (temporary saves, merge leftovers, caches) and `system` (Thumbs.db, .DS_Store...); `simulation` (solver results)
+  is off. `ignore: false` writes none, `ignore: ["opad", "system"]` only those groups (`ignore_groups` in the result).
+  Files a document links (a linked STEP, image or drawing) stay tracked whatever their type: `git_commit` and
+  `git_init` with `paths` keep a `!/<path>` line for each in OPAD's block and stage the `.gitignore` with them (unless it
+  had other changes), so an export is ignored and an asset is not. Do not edit those blocks by hand.
 - `git_commit` stages exactly `paths` (or everything with `all`); it refuses an empty commit. `git_switch`,
   `git_merge` and `git_pull` refuse uncommitted changes rather than carry or discard them: commit first.
 - Merges of `.opad` files go through OPAD's record-aware driver. Preview first (`preview: true`): it lists what
@@ -317,7 +444,7 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
 - Kinds and their coordinates (degrees and mm): `revolute` (rotation about z), `slider` (translation along z),
   `cylindrical` (rotation, translation), `pin_slot` (rotation about z, translation along x), `planar` (x, y, rotation in
   the plane normal to z), `ball` (none tracked), `screw` (rotation; advances `pitch` mm per turn), `rigid` (none),
-  `ground` (fixes `part` where it is). A part joined to nothing that holds it keeps still while its mechanism moves
+  `ground` (fixes `part` where it is; `rigid` and `ground` need no `at`). A part joined to nothing that holds it keeps still while its mechanism moves
   around it; ground one part of every mechanism.
 - `at_part` snaps: the part moves so its own frame meets `at`, turned against it (faces meet; `mate: false` keeps them
   the same way), at `angle` (deg) and `offset` (mm). A knob into a panel's hole: `at` the hole's rim edge on the panel's
@@ -327,11 +454,16 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   `lead_screw` (`lead` mm per turn of the first). `joints: [first, second]`. Planet gears: `carrier: <arm part>` counts
   both joints' turns relative to the carrier arm (sun-planet and planet-ring pairs of a planetary set).
 - `limits: {"rotation": [-90, 90]}` bounds a coordinate (driving past a limit stops there and says so); `locked: true`
-  holds a joint at its values. `joint` with `id` changes name, limits, lock, drive, spring, friction, pitch or ratio.
+  holds a joint at its values. `joint` with `id` changes name, limits, lock, drive, spring, friction, pitch or ratio, and re-anchors
+  it with `at`, `part` or `base` (parts, values, poses and limits stay; `base` is kept unless given).
 - `joint_set` drives joints (`values: {joint: 30}` or `[rotation, translation]`, null leaves one free) or drags a part
   (`part` + world `matrix`); every other part follows through the joints and one pose op is written (`preview: true` only
-  reports). A position the joints cannot reach is refused with the joints that cannot all be met.
-- `mechanism` lists joints, values, which coordinates are free, degrees of freedom and redundant equations.
+  reports). A position the joints cannot reach is refused with the joints that cannot all be met. Live, a preview is
+  also staged (state `staged`, `preview_id`, no revision or request id needed): `viewport_image` with that `preview_id`
+  renders the trial pose, `preview_commit` applies it, `preview_cancel` or the next write drops it. Inside a
+  transaction (or with view-only access) a preview only reports.
+- `mechanism` lists joints, values, which coordinates are free, degrees of freedom and redundant equations (the
+  ground's are not counted; `redundant_joints` names the joints that repeat others, e.g. the one closing a loop).
 - Gears for mechanisms: `feature kind=gear` (`type` spur | internal | rack, `module`, `teeth`, `width`, `bore`,
   `phase`). Pitch diameter = module x teeth; two spur gears mesh with their centres the sum of their pitch radii apart
   (an internal pair: the difference) and the second's `phase` = 180 + 180/teeth deg when it sits on the first's +X side.
@@ -340,7 +472,18 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   - `motion` (kinematic): `duration` s, `frames`, `drivers: [{"joint", "coordinate"?, "to": 360 (from its value now;
     `profile`: linear | smooth | cycloidal) | "speed": deg/s or mm/s | "expr": "360 deg * t" | "table": [[t, v], ...]}]`,
     `traces: [{"part", "point": [x, y, z] now, "name"}]`. Without drivers, joints with a position or speed `drive` run.
-    Returns each coordinate's range, speed and acceleration, and the traced paths.
+    Returns each coordinate's range, speed and acceleration, and the traced paths. `clearance: true` (or `{"a", "b",
+    "ignore", "clearance_mm"}`: bodies or components; a alone: against the mechanism's other bodies) checks every frame:
+    `clearance.status` collision | too_close | clear, `first_collision` (t, pair, kind intersecting | touching | inside,
+    `volume_mm3`, `depth_mm`, `at_limit`: joints of the pair held at a limit then), `min_distance_mm` and `closest`
+    (exact), `too_close` pairs, and the series "Minimum distance" (meshes: within
+    `mesh_tolerance_mm`, over 1 mm up to 5% high). Pairs already touching at the start (a pin in its bore)
+    are listed in `in_contact_at_start` and not followed; collisions between frames are not seen (raise `frames` for
+    fast motion). `contact_tolerance_mm` (default 0) makes faces that touch, or overlap no deeper than that (a hard
+    stop meshed a hair into its seat), a contact instead of a collision: `contacts` (pair, t, frame, kind,
+    `depth_mm`, `at_limit`, `expected` when a joint of the pair is at its limit), `contact_pairs`, and status `contact`
+    when nothing else is found; the closest approach leaves those pairs out. 0.05 mm suits printed and machined stops.
+  - `id` with `settings` merges them key by key (an array, such as drivers, is replaced whole; null removes a key).
   - `dynamic` (Project Chrono): masses and inertias from the solids and their materials (steel when none, said in
     warnings), `gravity` (true: 9.81 m/s2 down -Z; false; or [x, y, z] mm/s2), joints with their `drive` (`mode`
     position deg|mm, speed deg/s|mm/s, torque N.mm, force N; `value`, `expr` of t, or `to`), `spring` (stiffness N/mm or
@@ -385,6 +528,32 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
     no fans (or `cfd.buoyancy`): warm air rising; `cfd.radiation` (default on: view factors by rays; `"calculix"`: CalculiX's cavity, slow), `radiated_W`;
     `cfd.quality` quick | normal | fine. Boards: `materials: {id: {"pcb": {layers, copper_oz, coverage, thickness}}}` or
     `{"k": along, "k_through": across, "normal": [..]}` (default: its thinnest way).
+  - `flow` (OpenFOAM, `engines.flow`; `unavailable.flow` says why not): steady, isothermal air or water through a part
+    (a duct fitting, an adapter, a nozzle), k-omega SST with wall functions (laminar below Re 2000). Settings: `inlet`,
+    `outlet`: the edges of the closed flat loop round each opening (the disc it bounds is the opening; a flat face's whole
+    boundary is the end of a body that is the fluid), or one flat face as older studies give it (a duct's end rim, whose
+    hole is the opening, or the end face of a body that is the fluid; both ends the same way). A loop in a wall faces out
+    of the fluid away from the other opening; the inlet is where the air goes in. `flow: {value, unit: cfm | m3/h | l/s}` or `fan: {curve: [[q, p], ...] |
+    free_flow, shutoff_pressure; unit (of q, m3/h default), pressure_unit (Pa | inH2O | mmH2O), speed %}` (or a fan
+    library id) where the fan finds its operating point, `fluid` air | water, `ambient` degC (20), `quality` quick |
+    normal | fine, `mesh` auto | axisymmetric | 3d, `extend: {inlet, outlet}` (diameters of straight pipe added before and
+    after, 2 and 12 by default; 0 for none), `iterations`, `turbulence` auto | sst | laminar, `streamlines` (seeds across).
+    A part round about the line between its openings' centres is solved as a 5-degree wedge (seconds to a minute), steps
+    in its wall included (`plan.steps`); otherwise the full part (snappyHexMesh, minutes); `plan.why_3d` says why not
+    round. The solve stops once the pressure drop has settled (probes every 10 iterations); a flow that keeps swinging a
+    little about one state is averaged over its last 100 iterations (`averaged_iterations`, `pressure_drop_swing_pa`,
+    `settled_by`: residuals | pressure drop | average). `run: false` checks the settings and openings and returns `plan`
+    (mesh, mode, axis, openings with their `outline`, cells, `seconds_estimate`) without OpenFOAM. Summary: `pressure_drop_pa`
+    (total pressure at the inlet face less that far down the outlet stub, the stub's own friction taken out: the
+    fitting's loss as a handbook gives it), `pressure_drop_faces_pa`, `static_drop_pa`, `flow_m3s` (`flow_cfm`,
+    `flow_m3h`; with a fan its operating point, `fan.operating_point`), `max_speed_ms` (and where), `loss_coefficient`
+    (on the faster end's speed), `reynolds`, `recirculation: [{at, size_mm, length_mm, ring}]` (reversed flow touching
+    a wall: a ring all round in a wedge), `converged`, `pressure_drop_change_pa`, `warnings`. Series along the flow
+    (`t` = mm from the inlet face): Static/Total pressure (Pa), Mean/Max speed (m/s). `probes` give `velocity_ms`,
+    `speed_ms`, `pressure_pa` at points in the fluid; `render` with `study: {id, field: speed | pressure}` draws a cut
+    through the middle, the walls see-through (`walls: "hide"`), streamlines. `domain: "around"` puts the parts
+    (`bodies`, default every shown solid) in a box with `direction` [x, y, z] and `speed` (m/s or {value, unit: m/s |
+    km/h | mph}): `drag_n`, `pressure_drag_n`, `drag_coefficient_box` (on the parts' box seen along the stream).
   - `sweep`: another study (`study`: id or name) again over parameter values on copies of the document: `params:
     [{name, values: [numbers in its unit or expressions]} | {name, from, to, steps}]` (several: a grid), `objective:
     {of: summary key (max_temperature_C default), bodies: [ids] (their worst), goal: min | max}`, `refine` (one
@@ -401,7 +570,7 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   `ambient`) and `fan` (`on: [heatsink body]`, `fan`: an id (40x10, 40x28-server, 60x15, 80x25, 92x25, 120x25,
   120x25-high, 140x25) or `{"flow" m3/h | "cfm", "pressure" Pa | "mmH2O", "curve": [[m3/h, Pa], ...]}`, `vector` the
   air's way along the fins, `count`, `ambient` inlet degC): its plate fins are found in the geometry, the fan's curve
-  meets the fins' pressure drop, and the air warms along them; the air is taken as ducted through the fins. `mechanism` reports which engines this machine has (`engines`).
+  meets the fins' pressure drop, and the air warms along them; the air is taken as ducted through the fins. `mechanism` reports which engines this machine has (`engines`; `unavailable` says why a study kind cannot run).
 - Typical: ground the frame, joint the parts, `mechanism` to check the degrees of freedom, `joint_set` to try a
   position, a `motion` study for the travel, a `dynamic` study for forces, then `load` + `static` on the most loaded
   part with the reaction forces as its loads.
@@ -412,6 +581,11 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   plane resolved to.
 - Live write results include `changes.bodies`: for each body that command made, changed or moved, its tight
   `bbox` (min, max, size), `volume_mm3` and `valid`, so no `validate` round trip is needed after each step.
+- A refused live edit names what failed, applied directly or with `preview: true` alike: a later feature it breaks
+  ("A feature fails after this change: fillet 'Fillet 2' (<id>) failed: ..."), or an invalid body with the feature
+  that last made it and the kernel's reasons ("Generated body failed solid validation: 'Arm' (<id>), made by fillet
+  'Fillet 2' (<op>): self intersecting wire on 1 face"). A `sketch_edit` is refused when a feature downstream of the
+  sketch fails this way.
 
 - `validate` checks solids and reports volumes; `context` summarises the document (sections `nodes`, `features`,
   `sketches`, `parameters`, `errors`); `entity_details` and `query_entities` describe faces and edges with their
@@ -431,10 +605,32 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   `clearance_mm`, pairs closer than that (`ignore` lists pairs meant to overlap); `checks: ["print"]` reports, per
   body, faces overhanging more than `overhang_deg` (default 45, from vertical) against `build_direction` ("+z"),
   the build-plate contact area, walls thinner than `min_wall_mm` (0.8) and thin features. Add "solid" for the usual
-  validity page.
+  validity page. A thin wall names both sides: `face` and `opposite_face` (with `point` and `opposite_point`), and
+  `between`, each side's face with `created_by` (the feature or import that made it, as `entity_details` says), so
+  `features` lists the features whose surfaces come too close (a shell against its block, a pocket against a rib).
+  Sharp edges are not walls: a ray that leaves through a face sharing an edge with its own measures that edge's wedge
+  (a pocket coming out of a slanted face), so it is left out (counted in `knife_edges`) unless the two faces are
+  within 10 degrees of parallel.
 - `clearance` (read-only) between two groups `a` and `b` (bodies or components): `min_distance_mm` and the closest
   pair, then the pairs across that intersect (overlap volume and box), touch, or come closer than `clearance_mm`,
   worst first and paged; `status` intersecting|touching|too_close|clear. An enclosure against a board assembly.
+- `deviation` (read-only) checks reverse-engineering and print accuracy without exporting: how far `from` (a mesh or a
+  solid, typically the scan) lies from `to` (the CAD rebuilt from it, or the design of a printed part; bodies or
+  components on either side), signed per sampled point of `from`: + it lies outside `to` (material added), - inside
+  (material missing). `tolerance` (mm, default 0.1) is the band counted in `stats.within_tolerance_pct`; `stats` also
+  holds mean, median, rms, std_dev, min, max, max_abs and p90/p95/p99 of |d|; `histogram` (`from`, `to`, `bin_mm`,
+  `counts`, `below`, `above`) and `worst` (the places beyond tolerance, worst first, clustered so they are apart:
+  `position`, `value`, `nearest` on `to`, `points` in the cluster) say where. A scan's vertices are the samples (thinned
+  evenly past `sample`, default 500000), a point cloud's points likewise (`from` only: a cloud has no surface to be `to`), a
+  solid's faces are sampled by area; `sampling` says what was taken. Options:
+  `both_ways` adds `reverse` (`to` against `from`: what the scan does not cover, filled holes), `max_distance` ignores
+  points farther than that (noise, other parts; counted in `ignored`), `region` keeps faces of `from`
+  (`"<body>/face/<n>"`) or a world box `{"min", "max"}`, `align: true` fits `from` onto `to` first (ICP,
+  point-to-plane) and reports `alignment` (matrix, rms_before, rms_after, turned_deg) without moving anything: pass
+  its matrix to `transform` (composed with the body's own placement) to keep it. Where `to` is open (a scan as the
+  reference) the sign is undefined at its border: `sign_defined` false, `sign_note`, `sign_undefined` counts. A
+  reverse-engineering pass: aim for a median |d| near the scan's noise and a high `within_tolerance_pct`, then fix the
+  `worst` spots one by one.
 - The `interference` feature keeps such a check in the timeline: `bodies` (all solids so far if none), `clearance`,
   `fail_on` (`nothing`, `interference` or `clearance`). Its result's `check` holds the report (status, pairs, overlap
   volumes, distances) and is computed again whenever those bodies change; with `fail_on`, a finding is the
@@ -446,6 +642,41 @@ servers as the resource `opad://guide/agent` and by `live_diagnostics` with `inc
   lists every cell's camera); `edges: true` (viewport_image) or `edge_lines: true` (render; there `edges` is the
   silhouette outline, on by default) draws the model's edges; `highlight: [refs]` tints faces and edges orange;
   `shading: "smooth"` shades curved surfaces smoothly. All are off by default.
+- Point clouds are drawn as points (round splats sized from their spacing, lit by their normals, in their own colours).
+  `cloud_color: "height"` colours them by height above a plane, blue low to red high with a legend: `height_plane` (any
+  plane input; default each cloud's own dominant plane from `scan_axes`, heights into the material) ; the result's
+  `cloud_height` gives `range_mm` (2nd to 98th percentile) and the plane(s). It shows a scan's flat as one colour and
+  what stands off it, before and after an Align.
+
+## Point clouds
+
+- A raw scan opens or imports as one body of `representation: "points"`: a PLY without faces (ASCII or binary, with
+  colours, normals and a scalar such as `scalar_intensity`), XYZ (x y z, then r g b or nx ny nz, told apart by their
+  values), PTS (a count line, then x y z intensity r g b), CSV with a header row naming x, y, z, red..., E57 (every scan,
+  placed by its pose, invalid points left out) or LAS (point formats 0-10; LAZ is refused: convert it first). `import`
+  takes `scale` (mm per file unit; default E57 and LAS metres, the rest mm) and `up` (`"y"` turns a Y-up file to Z up).
+  Far coordinates (survey data) stay exact: the points sit near zero and the body's placement carries the offset.
+- A point is a vertex: `"<cloud>/vertex/<i>"` is point i (0-based). Clouds are measured, not modelled on: modelling
+  features refuse them.
+- `cloud` (a read; world mm): `action: "info"` gives the count, `bounds`, typical `spacing` and `attributes`;
+  `"points"` pages points (`offset`, `limit` up to 100000, `next_offset`), optionally of a region; `"region"` takes
+  `box: [[x,y,z],[x,y,z]]`, `sphere: {centre, radius}` or `plane` + `band` and returns `reference` (a region
+  reference), `count`, `centre`, `bounds` and a `sample`; `"slice"` takes `plane` (`{origin, normal[, x]}` or a plane
+  input) + `offset_along` + `band` (mm either side, default 0.25) and returns the points within the band (`uv` in the
+  plane's `frame`, `points` in world mm) and, with `profile` (default true), `polylines` chained along the profile
+  (`tolerance`, `gap` in mm; `closed` loops).
+- A region reference names points by ordinal ranges: `{"body": <cloud>, "kind": "region", "vertices": [[first, last],
+  ...]}` (inclusive). Features take it: `cloud_crop` `{region, keep: "inside" | "outside"}`.
+- Cloud features (`feature`): `cloud_normals` (`neighbours`), `cloud_outliers` (`neighbours`, `ratio` in standard
+  deviations), `cloud_downsample` (`voxel`, one measured point per voxel) and `cloud_crop` change the cloud in place
+  (the timeline keeps the points as they were); `cloud_slice` (`bodies` one cloud, `plane`, `offset`, `band`, `count`,
+  `spacing`) makes each slice a flat cloud on its plane (result `slices`: their frames). `cloud_sketch` (`body` a slice;
+  or any cloud with `plane` and `band`) turns a slice into lines of a new sketch on its plane (`tolerance` mm thins
+  them; `sketch_id` and `profile` {polylines, lines, points} come back): fit arcs, constraints and dimensions to them
+  with `sketch_edit`, then extrude or revolve as usual.
+- `export` writes clouds as `ply` (binary, every attribute), `xyz`, `pts`, `csv` or `e57` (metres), world mm.
+- Standing a cloud on the axes: `scan_axes {body}` works on clouds too (their dominant plane by position, X squared to the
+  outline); `viewport_image` / `render` draw them as points, `cloud_color: "height"` by height above a plane.
 
 ## Drawings
 

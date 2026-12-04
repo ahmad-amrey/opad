@@ -80,6 +80,9 @@ class AreaServices {
   // A chip in the status bar's row beside the document's path (the git chip): kept while messages show and never squeezed
   // below its size hint (UI-08, StatusRow.hpp). From statusWidgets on.
   void addStatusChip(QWidget* chip);
+  // The live selection published for AI assistants (UI-06, MainWindow::writeSelectionFile): on, it is written at once; off,
+  // the file goes and a write under way cannot put it back. AgentArea calls it when AI access comes on or goes off.
+  void publishSelection(bool on);
   PathChip* pathChip() const;  // the path in the status bar: its menu takes entries (PathChip::menuRequested); from statusWidgets on
   QAction* action(const QString& id) const;  // any command by id: "file.open", "view.fit", an area's own; null if none
   // A command like the built-in ones: its shortcut from the user's settings, locked while a file loads, errors shown as
@@ -91,6 +94,7 @@ class AreaServices {
                      bool checkable = false);
   const CommandRegistry& commands() const;  // every command's record, the built-in ones and the areas'
   void updateCommands();                    // re-asks every enabledWhen (it is asked on document, selection and workspace changes)
+  void updateUndo();                        // Undo and Redo follow AreaController::history again
   void addPanel(ToolPanel* panel);   // a floating panel of the window: anchored to the viewport, closed by openPanel and Esc
   void openPanel(ToolPanel* panel);  // shows it over the viewport; the other unpinned panels close
   bool requireEditable(std::function<void()> resume = {});  // viewer mode: offers to save as OPAD first; false until then
@@ -132,8 +136,9 @@ class AreaServices {
   // accent; hidden again, the tab that was current comes back. False: no such contextual tab.
   bool setContextualTab(const QString& id, bool shown);
   // A page of the area in the viewport's place (a drawing sheet) while a document is open and nothing loads; null brings
-  // the viewport back. The window takes the page into its central stack; the browser floats over whichever is shown.
-  void setCentralPage(QWidget* page);
+  // the viewport back. The window takes the page into its central stack; the browser floats over whichever is shown,
+  // unless `browser` is false (a page of its own that shows no parts, like Simulate's start page): hidden meanwhile.
+  void setCentralPage(QWidget* page, bool browser = true);
   QWidget* centralPage() const;
  private:
   MainWindow* m_window;
@@ -176,6 +181,10 @@ class AreaController : public QObject {
   // area did it, the window does nothing more (smart selection takes Del on picked faces and grows them to their
   // feature, selects the faces a clicked feature made). Asked in area order; the first true wins.
   virtual bool command(const QString& id, const SelectionContext& selection) { return false; }
+  // A history of the area's own while a mode of it runs (Edit point cloud's strokes, as a sketch keeps its own): true, with
+  // what can be undone and redone in it, makes Edit > Undo and Redo (and their keys) the area's, through command("edit.undo")
+  // and command("edit.redo"); the document's steps wait until the mode ends. AreaServices::updateUndo after it changed.
+  virtual bool history(bool& canUndo, bool& canRedo) const { return false; }
 
  private:
   AreaServices& m_services;

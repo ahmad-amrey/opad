@@ -39,6 +39,7 @@
 #include "AppDocument.hpp"
 #include "BodyLook.hpp"
 #include "BodyShape.hpp"
+#include "VertexPaint.hpp"
 #include "ScrollInput.hpp"
 #include "Theme.hpp"
 #include "Tracking.hpp"
@@ -60,7 +61,7 @@ class SketchInput {
   virtual void sketchPress(double u, double v, Qt::KeyboardModifiers mods) = 0;
   virtual void sketchMove(double u, double v, Qt::KeyboardModifiers mods, bool dragging) = 0;
   virtual void sketchRelease(double u, double v, Qt::KeyboardModifiers mods) = 0;
-  virtual void sketchDoubleClick(double u, double v) = 0;
+  virtual void sketchDoubleClick(double u, double v, Qt::KeyboardModifiers mods = {}) = 0;
   virtual bool sketchKey(QKeyEvent* e) = 0;  // at the shortcut override: true = the sketch's key (no shortcut sees it)
   virtual bool sketchType(QKeyEvent*) { return false; }  // the press of a key that types a value (or Tab), taken above
   virtual void sketchLeave() {}               // the pointer left the view: nothing is hovered any more
@@ -90,6 +91,10 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // worker's arrays, no refinement in it, hidden line hiding what is behind with outlines (UI-48)
   bool benchStyles(const QString& prefix, const std::function<void(const QString&)>& trigger);
   bool benchRefinedHighlight(const QString& prefix);  // OPAD_BENCH_REFINED_HIGHLIGHT (ViewportRefinedBench.cpp)
+  // Benches (ViewportRefinedBench.cpp): a node's box framed `zoom` times nearer than Fit, the zoom refinement run until it
+  // wants nothing more, the camera put back. What each object is drawn from then: "body" (the node: refined, deflection,
+  // base deflection, painted colours drawn and of its base) and "parts" (Compare's, the same).
+  opad::json benchRefineCloseUp(const std::string& node, double zoom);
   // G: the grid's visibility, one state outside sketches (view/grid) and one inside (sketch/grid, on unless hidden
   // there); gridShownChanged tells the G action which one it shows.
   void setGrid(bool on);
@@ -171,12 +176,15 @@ class Viewport : public QWidget, protected AIS_ViewController {
   void setExtensionTracking(bool on);
   void setOrthographic(bool ortho);
   bool isOrthographic() const;
-  // roundFaces (with Edge, for an axis input, TODO 11 P3): cylindrical, conical and toroidal faces are picked too, beside the
-  // edges, for the axis through them; other faces are not.
-  void setSelectionFilter(SelFilter f, bool roundFaces = false);
+  // Faces picked beside the edges under the Edge filter: Round (an axis input: cylindrical, conical and toroidal
+  // faces, for the axis through them; other faces are not) or All (fillet and chamfer: a face stands for its edges).
+  enum class EdgeFaces { None, Round, All };
+  void setSelectionFilter(SelFilter f, EdgeFaces faces = EdgeFaces::None);
+  void setSelectionFilter(SelFilter f, bool roundFaces) { setSelectionFilter(f, roundFaces ? EdgeFaces::Round : EdgeFaces::None); }
   SelFilter selectionFilter() const { return m_filter; }
   bool filterSwitching() const { return m_filterJob; }  // a filter's pick targets being built (filterApplied follows); its cleared selection may arrive meanwhile
-  bool roundFacesPickable() const { return m_roundFaces; }
+  bool roundFacesPickable() const { return m_edgeFaces != EdgeFaces::None; }  // some faces are picked beside the edges
+  EdgeFaces edgeFaces() const { return m_edgeFaces; }
 
   // Fit, Home and the standard views move the camera at once, or (animate, the commands) in a short animation on screen.
   void fitAll(bool animate = false);
@@ -285,6 +293,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // OPAD_BENCH_CAVITYZOOM (ViewportZoomBench.cpp): wheel zoom at a face deep in an open box, in perspective and orthographic:
   // every notch gets closer, the face under the pointer stays there, unclipped and pickable, and perspective reaches inside
   bool benchCavityZoom(const QString& prefix);
+  bool benchOrbitPole();  // OPAD_BENCH_ORBITPOLE (ViewportOrbitPoleBench.cpp)
   // OPAD_BENCH_TRANSPARENCY (ViewportViewBench.cpp): two translucent boxes overlap in the same colour whichever is
   // displayed last, in the rasterised qualities (UI-39)
   bool benchTransparency(const QString& prefix);
@@ -376,6 +385,39 @@ class Viewport : public QWidget, protected AIS_ViewController {
   opad::Vec3 shownOffset(const std::string& node) const;
   opad::json benchLookState(const std::string& body) const;  // OPAD_BENCH_LOOKS: what AIS holds for a displayed body or sketch
   Graphic3d_ZLayerId throughLayer() const { return m_throughLayer; }  // where a canvas shown through the model is drawn
+  // Point clouds (ViewportCloud.cpp): a cloud body's worker arrays (its points, spacing, the drawn sample) and its world
+  // placement, null for any other node; how many points are drawn of it now; the camera's world -> NDC matrix (row-major,
+  // `world` the body's placement) and a widget point in NDC, for lasso regions; the colour mode (BodyPrs::cloudColorMode);
+  // the point sizes and the zoomed-in part at full density (from the refinement's timer); a region overlay (null clears).
+  std::shared_ptr<const BodyPrs> cloudPrs(const std::string& node, opad::Mat4* world = nullptr) const;
+  size_t benchCloudDrawn(const std::string& node) const;
+  std::array<double, 16> worldToNdc(const opad::Mat4& world) const;
+  QPointF widgetToNdc(const QPointF& widget) const;
+  void setCloudColorMode(int mode);
+  // A display-only colour overlay on one cloud node (a deviation map): one 0xAARRGGBB per point by its ordinal (QRgb, as
+  // qRgba makes), alpha 0 = no value there (the cloud's own colour). Null or empty clears it. It never changes the body or
+  // its cached shape: the node's drawn points are recoloured on a worker (RecomputePrsOnly, no Redisplay), its sample or
+  // its zoomed-in part alike, again through every level-of-detail swap. Other instances of the same body keep their look.
+  void setCloudColours(const std::string& node, std::shared_ptr<const std::vector<uint32_t>> colours);
+  bool benchCloudOverlaid(const std::string& node) const;  // the node is drawn now with the overlay it was given last
+  void updateClouds();
+  void showCloudRegion(const std::string& node, std::shared_ptr<const std::vector<uint32_t>> indices);
+  bool pickCloudPoint(const QPointF& widget, opad::Vec3& point);  // the drawn surface (or point) under a widget point
+  void setCloudLasso(const QPolygonF& widget, bool closed);  // the region tool's lasso or box over the view; under two points: none
+  // Edit point cloud (CloudEditArea.cpp): one cloud node drawn as a working edit (opad/cloud_edit.hpp) left it, over the
+  // base arrays it was given with, through every level-of-detail pass as a colour overlay is (display only); dropped by
+  // itself once the body is drawn from other arrays (the edit committed, or undone). Null clears. A stroke under way is
+  // drawn over it (an array its caller made on a worker, in the cloud's frame; null: none) until the next edit's pass lands
+  // (`clearsStroke`) or it is cleared. The brush frame at a widget point and the surface point under it: the direction from
+  // it toward the eye and how many mm a widget pixel spans there.
+  void setCloudEdit(const std::string& node, std::shared_ptr<const opad::cloud::Edit> edit, bool clearsStroke = false);
+  void showCloudStroke(const std::string& node, Handle(Graphic3d_ArrayOfPoints) points);
+  float cloudPointSize(const std::string& node) const;
+  bool cloudBrushFrame(const QPointF& widget, const opad::Vec3& world, opad::Vec3& toward, double& mmPerPixel) const;
+  bool benchCloudEdited(const std::string& node) const;  // drawn now with the edit it was given last
+  size_t benchCloudStroke(const std::string& node) const;  // points of the stroke drawn over it now (0: none)
+  void benchRedraw() { if (m_initialised) m_view->Redraw(); }  // a hidden bench window: the picker's z range from one frame
+  bool cloudDrawing() const { return m_cloudJob != nullptr; }  // a level-of-detail pass is being made
   std::string benchPickAt(int x, int y, opad::Vec3* at = nullptr);  // the body picking finds at this point of the view (device pixels), "" none
   bool benchBodyPoint(const std::string& body, int& x, int& y);  // a point of the view where picking finds this body
   void benchClickAt(int x, int y);  // a left click at this device pixel through the mouse handlers, then the frame's flush
@@ -412,6 +454,37 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // faces), over the faces the file coloured. The arrays are built on a worker from the base mesh and drawn in place of
   // the zoom refinement's while the tint lasts. Node id -> colours; empty: none.
   void setFaceTints(std::map<std::string, std::shared_ptr<const opad::FaceColors>> tints);
+  // Bodies drawn with a colour per vertex (Deviation's map, VertexPaint.hpp): like the face tints, the coloured arrays are
+  // made on a worker from the base mesh (vertexPaintsDrawn once drawn) and refined with the body; a paint replaced by
+  // another stays drawn until the new one is ready. Node id -> paint; empty: none. A body with Compare's tint keeps that.
+  void setVertexPaints(std::map<std::string, std::shared_ptr<const VertexPaint>> paints);
+  bool vertexPaintDrawn(const std::string& id) const;  // its current paint is drawn (benches)
+  // Labels pinned to points of the model (Deviation's worst spots and probes): text on a coloured plate with a dot at the
+  // point, drawn over everything (Topmost), never picked or fitted. Replaces the earlier ones; empty: none.
+  struct Pin {
+    opad::Vec3 at{0, 0, 0};
+    QString text;
+    QColor color;
+  };
+  void setDeviationPins(const std::vector<Pin>& pins);
+  size_t deviationPinCount() const { return m_deviationPins.size() / 2; }
+  // Align's point pairs (ViewportPairs.cpp): a numbered dot at each picked point (the bodies' side and the target's in two
+  // colours, a stray pair red) and a dashed line between the two of a pair, `from` where the preview draws it. Topmost,
+  // never picked or fitted. Replaces the earlier ones; empty: none.
+  struct PairMarker {
+    std::optional<opad::Vec3> from, to;  // world
+    QString label;                       // the pair's number
+    bool stray = false;                  // left out of the fit
+  };
+  void setPairMarkers(const std::vector<PairMarker>& pairs);
+  // A line offered for a pick (a scan's crease while it is hovered in an axis input): drawn over everything, never picked.
+  // nullopt: none.
+  void setGuideLine(const std::optional<std::pair<opad::Vec3, opad::Vec3>>& line);
+  std::optional<std::pair<opad::Vec3, opad::Vec3>> guideLine() const { return m_guideLineEnds; }
+  // The mesh side under the pointer (a group owner's ordinal, 3 t + k): no walk of the body. False: none hovered.
+  bool hoveredMeshSide(std::string& body, int& side) const;
+  opad::json benchPairMarkers() const;  // what is drawn: each pair's points and its line's length
+  opad::json benchVertexPaint(const std::string& id, size_t samples) const;  // OPAD_BENCH_DEVIATION: drawn or not, sampled vertices (world) and colours
   bool faceTintsPending() const {
     return std::any_of(m_faceTints.begin(), m_faceTints.end(), [](const auto& t) { return t.second.ais == nullptr; });
   }
@@ -554,8 +627,9 @@ class Viewport : public QWidget, protected AIS_ViewController {
   void setBodiesPickable(bool on);  // off: only candidates can be picked (choosing a sketch plane, a profile)
   // Smart selection's candidate (UI-95, ViewportCandidates.cpp): what a click on its chip would select, in the candidate
   // amber, on top like the selection. Faces and edges are one object copied from the bodies' meshes (a sliced job when
-  // there are many), whole bodies take the look compositor's candidate layer. Empty: nothing shown.
-  void showCandidateRefs(const std::vector<opad::Ref>& refs);
+  // there are many), whole bodies take the look compositor's candidate layer. Empty: nothing shown. `again`: the same refs
+  // copied anew (the bodies' drawn arrays changed: a zoom refinement), the old highlight kept until the new one is drawn.
+  void showCandidateRefs(const std::vector<opad::Ref>& refs, bool again = false);
   size_t candidateRefsShown() const { return m_candidateShown; }  // faces and edges drawn now (benches)
   // The design checks' findings on the model (ViewportChecks.cpp, help audit P8), until replaced or cleared: the print check's
   // faces tinted in the warning amber (overhangs) and the error red (thin walls), one object per colour copied from the
@@ -578,9 +652,11 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // nodes they change; `hidden` nodes are not drawn at all (consumed tools, removed bodies).
   void setPreviewBodies(const std::vector<std::pair<std::string, TopoDS_Shape>>& shapes, const std::vector<std::string>& hidden);
   // The same, with arrays built on the worker (BodyPrs::build): displaying them walks no triangulation here.
-  // `tint`: the operation's colour (Theme's preview roles; invalid: the selection colour), a changed body's own colour mixed
-  // in; `transparency` (negative: the default); `xray`: drawn in the Topmost layer, through the bodies in front of it (a
-  // cut's tool, the volume it removes).
+  // `tint`: the operation's colour (Theme's preview roles; invalid: the selection colour); `transparency` (negative: the
+  // default); `xray`: drawn in the Topmost layer, through the bodies in front of it (a cut's tool, the volume it removes).
+  // A body that exists already (`node` drawn in the view) is drawn in its own look (colour, opacity, edges as the style
+  // has them) and only `marks` (the faces the feature added: opad::new_surface_faces, meshed with the body, arrays
+  // `marksPrs`) in the tint; a new body is drawn whole in the tint.
   struct PreviewPart {
     std::string node;
     TopoDS_Shape shape;
@@ -588,10 +664,14 @@ class Viewport : public QWidget, protected AIS_ViewController {
     QColor tint = QColor();
     double transparency = -1;
     bool xray = false;
+    TopoDS_Shape marks;
+    std::shared_ptr<const BodyPrs> marksPrs;
   };
   void setPreviewBodies(const std::vector<PreviewPart>& parts, const std::vector<std::string>& hidden);
   // Benches: the colour each preview body is drawn in and whether it is drawn through the model, in the parts' order.
   std::vector<std::pair<QColor, bool>> previewLooks() const { return m_previewLooks; }
+  // Benches: the tinted faces drawn over existing bodies' previews (face count and colour each).
+  std::vector<std::pair<int, QColor>> previewMarks() const { return m_previewMarkLooks; }
   // Other arrays to draw for the preview bodies, in the parts' order (nullptr: their own): a handle drag's live
   // stretch while the exact preview is computed.
   void setPreviewDisplay(const std::vector<std::shared_ptr<const BodyPrs>>& arrays);
@@ -730,6 +810,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   void filterApplied();     // a setSelectionFilter() call has reached every displayed body
   void hoverChanged(const QString& text);
   void hoverPoint(bool valid, const opad::Vec3& point);  // with hoverChanged: where the mouse met the hovered entity
+  void vertexPaintsDrawn();  // setVertexPaints: the coloured arrays asked for are on screen
   // The drawing entity under the mouse in the 2D vocabulary: drawing2d::entityInfo plus body and index; null when none.
   void hoverInfo(const opad::json& info);
   void contextMenuRequested(const QPoint& globalPos);
@@ -827,6 +908,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   // (never the grid, gizmos, overlays or annotations); the default grid square when there is nothing (void if !fallback).
   Bnd_Box fitBounds(bool fallback = true) const;
   void applySelectionFilter(SelFilter f);  // setSelectionFilter's work, also for the filter already set (re-activates)
+  static void tiltOffPole(const Handle(Graphic3d_Camera)& camera);  // an orbit starting straight down or up keeps its heading
   // 2D mode and sketches: the grid follows the view (its plane, the visible area, a spacing for the zoom), so it never ends.
   void updateInfiniteGrid(bool force);
   gp_Pnt drawingOrbitPoint(const QPointF* cursor=nullptr,bool* found=nullptr);
@@ -1103,7 +1185,7 @@ class Viewport : public QWidget, protected AIS_ViewController {
   NavPreset m_preset = NavPreset::Fusion;
   Style m_style = Style::ShadedEdges;
   SelFilter m_filter = SelFilter::Body;
-  bool m_roundFaces = false;  // setSelectionFilter(Edge, true): round faces picked beside the edges
+  EdgeFaces m_edgeFaces = EdgeFaces::None;  // setSelectionFilter(Edge, Round | All): faces picked beside the edges
   bool m_gridSnap=false;
   double m_gridStep=10;
   // view/gridSpacing (0 = automatic) and view/gridExtent, read once and when the grid settings change (configureGrid):
@@ -1141,9 +1223,34 @@ class Viewport : public QWidget, protected AIS_ViewController {
   QTimer m_refineTimer;
   Graphic3d_WorldViewProjState m_refineCamera;
   Job* m_refineJob = nullptr;
+  Job* m_cloudJob = nullptr;  // ViewportCloud.cpp
+  Handle(AIS_InteractiveObject) m_cloudLasso;
+  std::map<std::string, std::shared_ptr<const std::vector<uint32_t>>> m_cloudColours;  // colour overlays by node
+  std::set<std::string> m_cloudColourDirty;  // nodes whose overlay changed since they were drawn
+  std::set<std::string> m_cloudRecolour, m_cloudShown;  // cloud keys to draw again in the colour mode
+  Graphic3d_WorldViewProjState m_cloudCamera;
+  std::map<std::string, Handle(AIS_InteractiveObject)> m_cloudRegion;  // region overlays by node
+  struct CloudEditView {
+    std::shared_ptr<const opad::cloud::Edit> edit;
+    std::shared_ptr<const BodyPrs> base;  // the arrays it applies to
+    bool clearsStroke = false;
+  };
+  std::map<std::string, CloudEditView> m_cloudEdits;               // working edits by node (setCloudEdit)
+  std::map<std::string, Handle(AIS_InteractiveObject)> m_cloudStroke;  // strokes under way by node
+  std::map<std::string, size_t> m_cloudStrokePoints;
+  bool m_cloudAgain = false;  // an edit or overlay came while a pass was being made: another pass right after it
   qint64 m_refineClock = 0;
   void scheduleRefinement();
   void refineVisible();
+  // What a refinement key draws on: a document body key (its bodies drawn plainly), refineTintKey(id) (that body with
+  // Compare's coloured faces), refineCompareKey(k) (Compare's k-th part, the other version's geometry).
+  std::vector<Handle(BodyShape)> refineTargets(const std::string& key) const;
+  std::shared_ptr<const BodyPrs> refineFallback(const std::string& key) const;  // the arrays they go back to (null: the base mesh)
+  std::shared_ptr<const BodyPrs> refineBase(const std::string& key) const;  // the arrays a refinement of it was made from
+  static std::string refineTintKey(const std::string& id) { return "\x01tint/" + id; }
+  static std::string refineComparePrefix() { return "\x01compare/"; }
+  static std::string refineCompareKey(size_t k) { return refineComparePrefix() + std::to_string(k); }
+  void dropRefined(const std::string& prefix);  // forgets the refinements whose key starts so (their objects are gone)
   std::set<std::string> m_meshing;
   std::set<std::string> m_meshSkipped;
   // A body's picture is decoded on a worker before the body is shown (80 ms for a 12 MP JPEG in displayBody), once per
@@ -1227,10 +1334,12 @@ class Viewport : public QWidget, protected AIS_ViewController {
     BodyLook look;  // as applied (ViewportLooks.cpp); colour = the selection blue it is drawn in
   };
   std::map<std::string, SketchWire> m_sketchWires;
-  // A sketch's look: the layers' entries under its own id over the sketch blue; faded lines are blended towards the
-  // background (line aspects ignore alpha). Applied in place like a body's, images included.
+  // A sketch's look: the layers' entries under its own id over the sketch blue (Tokens::sketchMuted while a sketch is
+  // edited: the others step back); faded lines are blended towards the background (line aspects ignore alpha). Applied in
+  // place like a body's, images and the dashed construction curves included.
   BodyLook sketchLook(const std::string& id) const;
   void applySketchLook(SketchWire& wire, const BodyLook& look);
+  void restyleSketches();  // every drawn sketch's look again (sketch mode entered or left)
   struct PreparedSketch { SketchStamp stamp; TopoDS_Shape shape; std::shared_ptr<BodyPrs> prs; std::vector<Handle(AIS_InteractiveObject)> backdrops; bool ready=false; };
   std::map<std::string,std::shared_ptr<PreparedSketch>> m_preparedSketches;
   std::string m_hiddenSketch;  // being edited: the editor draws it
@@ -1245,6 +1354,8 @@ class Viewport : public QWidget, protected AIS_ViewController {
   void showOriginal(const std::string& node);  // as it is: displayed and pickable again
   void showPreviewPart(const Handle(AIS_Shape)& ais, int mode);  // displayed, or kept back while peeking
   std::vector<std::pair<QColor, bool>> m_previewLooks;  // previewLooks
+  std::vector<Handle(AIS_Shape)> m_previewMarks;        // an existing body's added faces, tinted over its preview
+  std::vector<std::pair<int, QColor>> m_previewMarkLooks;  // previewMarks
   std::vector<std::pair<std::string, Handle(AIS_Shape)>> m_compareParts;  // ViewportCompare.cpp
   std::vector<char> m_compareViews;                                       // each part's `view`
   std::vector<Handle(AIS_InteractiveObject)> m_compareNav;                // the parts' navigation stand-ins (m_navExtras)
@@ -1253,9 +1364,18 @@ class Viewport : public QWidget, protected AIS_ViewController {
     std::shared_ptr<const opad::FaceColors> colors;
     const AIS_InteractiveObject* ais = nullptr;  // drawn on this object (null: its arrays are being built)
     std::string key;
+    std::shared_ptr<const BodyPrs> arrays;  // its coloured base mesh: what the body goes back to when its refinement is dropped
+    std::shared_ptr<const VertexPaint> paint;     // setVertexPaints: coloured per vertex instead of per face (colors empty)
+    const AIS_InteractiveObject* drawnOn = nullptr;  // showing some arrays of this entry (a paint's older ones while ais is null)
   };
-  std::map<std::string, FaceTint> m_faceTints;  // setFaceTints
-  unsigned m_faceTintSerial = 0;
+  std::map<std::string, FaceTint> m_faceTints;  // setFaceTints, setVertexPaints
+  unsigned m_faceTintSerial = 0, m_paintSerial = 0;
+  void applyTints(std::map<std::string, std::shared_ptr<const opad::FaceColors>> tints, std::map<std::string, std::shared_ptr<const VertexPaint>> paints, bool painting);
+  std::vector<Handle(AIS_InteractiveObject)> m_deviationPins;  // setDeviationPins (ViewportDeviation.cpp)
+  std::vector<Handle(AIS_InteractiveObject)> m_pairMarks;      // setPairMarkers (ViewportPairs.cpp)
+  std::vector<PairMarker> m_pairMarkers;
+  Handle(AIS_InteractiveObject) m_guideLine;  // setGuideLine
+  std::optional<std::pair<opad::Vec3, opad::Vec3>> m_guideLineEnds;
   bool faceTinted(const std::string& id) const { return m_faceTints.count(id) > 0; }
   void styleComparePart(const Handle(AIS_Shape)& ais, const ComparePart& part);
   class SideView;  // side by side (ViewportCompare.cpp)

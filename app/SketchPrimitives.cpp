@@ -1,4 +1,5 @@
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_geom.hpp"
 #include "opad/design/sketch_text.hpp"
 #include "Jobs.hpp"
@@ -103,7 +104,7 @@ void SketchEditor::finishPrimitive() {
 }
 
 opad::json SketchEditor::primitiveOptions() const {
-  std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+  std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
   const auto table=sketch_parameters(m_sk,ParamTable(defs,m_doc->scene.units));
   opad::json options=opad::json::object();
   if(m_tool=="polygon_outer")options["sides"]=table.count(option("sides","6").toStdString());
@@ -161,7 +162,7 @@ void SketchEditor::trackSlotSweep() {
 void SketchEditor::createText(double u,double v) {
   try {
     const QString text=option("text","OPAD");if(text.isEmpty() || text.size()>512)throw opad::Error("enter between 1 and 512 text characters");
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const double height=ParamTable(defs,m_doc->scene.units).length(option("height","10 mm").toStdString());if(height<=0)throw opad::Error("text height must be positive");
     const QString style=option("textStyle","outline");
     if(style=="stroke" || style=="block") {

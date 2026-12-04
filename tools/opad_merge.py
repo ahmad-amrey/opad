@@ -5,6 +5,9 @@ Only OURS is written, and only after a complete successful merge. Conflicts
 return nonzero, preserving the user's version for normal Git resolution.
 An op of the base that one side no longer has was deleted there for good: the
 merge leaves it out, unless the other side changed it (then it is a conflict).
+A sketch dimension number (d<N>, document-wide) both sides gave to new dimensions
+stays with ours; theirs' dimensions take the next free numbers and an edit after
+the merged log rewrites theirs' expressions that name them.
 This is the reference for the C++ driver that OPAD ships (core/src/merge.cpp,
 `opad-cli merge-driver %O %A %B %P` or `opad --merge-driver %O %A %B %P`);
 tests/test_git_merge.py checks that both merge and refuse alike.
@@ -162,6 +165,271 @@ def merge_numbers(base, ours, theirs, target):
     return [merged[n] for n in sorted(merged)], t
 
 
+DIMENSION_TYPES = {"distance", "hdistance", "vdistance", "radius", "diameter", "angle", "arc_length", "offset",
+                   "major_radius", "minor_radius"}
+
+
+def ident_char(c):
+    return c.isascii() and (c.isalnum() or c == "_")
+
+
+def dimension_tokens(text):
+    """(start, end, number) of each d<N> written as a name: not inside a longer name or after a dot, no leading zero."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text[i] != "d" or (i > 0 and (ident_char(text[i - 1]) or text[i - 1] == ".")):
+            i += 1
+            continue
+        j = i + 1
+        while j < n and "0" <= text[j] <= "9":
+            j += 1
+        if j == i + 1 or (j < n and ident_char(text[j])) or text[i + 1] == "0" or j - i > 10:
+            i = max(j, i + 1)
+            continue
+        number = int(text[i + 1:j])
+        if number <= 2000000000:
+            out.append((i, j, number))
+        i = j
+    return out
+
+
+def is_hex(c):
+    return c in "0123456789abcdefABCDEF"
+
+
+def looks_like_reference(text):
+    """A string holding an id (8 hex, '-', 4 hex, '-'): references are never expressions."""
+    for i in range(len(text) - 13):
+        if all(is_hex(c) for c in text[i:i + 8]) and text[i + 8] == "-" and all(is_hex(c) for c in text[i + 9:i + 13]) \
+                and text[i + 13] == "-":
+            return True
+    return False
+
+
+def rename_dimensions(text, renames):
+    if not renames or looks_like_reference(text):
+        return text
+    out, last = [], 0
+    for start, end, number in dimension_tokens(text):
+        if number in renames:
+            out.append(text[last:start] + "d" + str(renames[number]))
+            last = end
+    return "".join(out) + text[last:]
+
+
+def rename_strings(value, renames):
+    if isinstance(value, str):
+        return rename_dimensions(value, renames)
+    if isinstance(value, list):
+        return [rename_strings(v, renames) for v in value]
+    if isinstance(value, dict):
+        return {k: rename_strings(v, renames) for k, v in value.items()}
+    return value
+
+
+def named_numbers(value, out):
+    """The d<N> every string of an op writes (pictures left out)."""
+    if isinstance(value, str):
+        if not looks_like_reference(value):
+            out.update(number for _, _, number in dimension_tokens(value))
+    elif isinstance(value, list):
+        for v in value:
+            named_numbers(v, out)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k != "images":
+                named_numbers(v, out)
+
+
+def dimension_record(rec):
+    return isinstance(rec, dict) and not rec.get("deleted", False) and isinstance(rec.get("type"), str) and rec["type"] in DIMENSION_TYPES
+
+
+def record_num(rec):
+    num = rec.get("num", 0)
+    return num if isinstance(num, int) and not isinstance(num, bool) and num > 0 else 0
+
+
+def record_id(rec):
+    rid = rec.get("id", 0)
+    return rid if isinstance(rid, int) and not isinstance(rid, bool) else 0
+
+
+def geometry_lists(geometry):
+    if isinstance(geometry, dict):
+        for key in ("constraints", "more_constraints"):
+            if isinstance(geometry.get(key), list):
+                yield geometry[key]
+
+
+def dimension_records(op):
+    """(sketch, record) of each dimension record an op writes."""
+    kind = op.get("op")
+    geometries = []
+    if kind == "sketch":
+        geometries.append((op.get("id"), op.get("geometry")))
+        if isinstance(op.get("result"), dict):
+            geometries.append((op.get("id"), op["result"].get("geometry")))
+    elif kind == "edit" and isinstance(op.get("set"), dict):
+        geometries += [(op.get("target", ""), op["set"].get(key)) for key in ("geometry", "geometry_delta")]
+    elif kind == "regen" and isinstance(op.get("results"), dict):
+        geometries += [(target, result.get("geometry")) for target, result in op["results"].items() if isinstance(result, dict)]
+    for sketch, geometry in geometries:
+        for records in geometry_lists(geometry):
+            for rec in records:
+                if dimension_record(rec):
+                    yield sketch, rec
+
+
+def set_num(rec, num):
+    """rec with "num" where Sketch::to_json writes it (before "value")."""
+    if "num" in rec:
+        rec["num"] = num
+        return rec
+    out, placed = {}, False
+    for key, value in rec.items():
+        if key == "value" and not placed:
+            out["num"], placed = num, True
+        out[key] = value
+    if not placed:
+        out["num"] = num
+    return out
+
+
+def sketch_state(version, target):
+    """A sketch's constraint records as theirs' log leaves them: {id: record}, the more_constraints list."""
+    records, more = {}, []
+
+    def reset(geometry, given=None):
+        nonlocal records, more
+        listed = geometry.get("constraints") if isinstance(geometry, dict) else None
+        records = {record_id(r): r for r in listed if isinstance(r, dict)} if isinstance(listed, list) else {}
+        source = geometry if isinstance(geometry, dict) and "more_constraints" in geometry else given
+        kept = source.get("more_constraints") if isinstance(source, dict) else None
+        more = list(kept) if isinstance(kept, list) else []
+
+    for key, (op, _) in version[2].items():
+        kind = op.get("op")
+        if key == target and kind == "sketch":
+            result = op.get("result")
+            if isinstance(result, dict) and isinstance(result.get("geometry"), dict):
+                reset(result["geometry"], op.get("geometry"))
+            else:
+                reset(op.get("geometry"))
+        elif kind == "edit" and op.get("target") == target and isinstance(op.get("set"), dict):
+            if "geometry" in op["set"]:
+                reset(op["set"]["geometry"])
+            delta = op["set"].get("geometry_delta")
+            if isinstance(delta, dict):
+                for rec in delta["constraints"] if isinstance(delta.get("constraints"), list) else []:
+                    if isinstance(rec, dict):
+                        if rec.get("deleted", False):
+                            records.pop(record_id(rec), None)
+                        else:
+                            records[record_id(rec)] = rec
+                if isinstance(delta.get("more_constraints"), list):
+                    more = list(delta["more_constraints"])
+        elif kind == "regen" and isinstance(op.get("results"), dict):
+            result = op["results"].get(target)
+            if isinstance(result, dict) and isinstance(result.get("geometry"), dict):
+                reset(result["geometry"], {"more_constraints": more})
+    return records, more
+
+
+def latest_fields(version, target, keys):
+    """A feature's or parameter's fields as theirs' log leaves them (an edit's null removes one)."""
+    fields = {}
+    for key, (op, _) in version[2].items():
+        if key == target:
+            fields = {k: op[k] for k in keys if k in op}
+        elif op.get("op") == "edit" and op.get("target") == target and isinstance(op.get("set"), dict):
+            for k in keys:
+                if k in op["set"]:
+                    if op["set"][k] is None:
+                        fields.pop(k, None)
+                    else:
+                        fields[k] = op["set"][k]
+    return fields
+
+
+def renumber_dimensions(base, ours, theirs, left, right):
+    """Dimension numbers both sides gave to new dimensions: theirs' take the next free numbers. The edits that renumber
+    theirs' sketches and rewrite theirs' expressions naming them, after the merged log."""
+    def new_numbers(new, other):
+        numbers = {}
+        for key, (op, _) in new.items():
+            if key in other:
+                continue  # new on both sides alike
+            for sketch, rec in dimension_records(op):
+                if record_num(rec):
+                    numbers.setdefault(record_num(rec), set()).add((sketch, record_id(rec)))
+        return numbers
+    mine, yours = new_numbers(left, right), new_numbers(right, left)
+    collided = sorted(n for n in yours if n in mine and yours[n] != mine[n])
+    if not collided:
+        return []
+    top = 0
+    named = set()
+    for version in (base, ours, theirs):
+        for op, _ in version[2].values():
+            for _, rec in dimension_records(op):
+                top = max(top, record_num(rec))
+            named_numbers(op, named)
+    top = max([top, *named])
+    renames, owners = {}, {}
+    for n in collided:
+        top += 1
+        renames[n] = top
+        for owner in yours[n] - mine[n]:
+            owners[owner] = top
+    theirs_new = [key for key in right if key not in left]
+    targets = []
+    for key in theirs_new:
+        op = right[key][0]
+        target = key if op.get("op") in ("sketch", "feature", "param") else op.get("target") if op.get("op") == "edit" else None
+        if target and target not in targets and target in theirs[2]:
+            targets.append(target)
+    digest_ids = sorted(theirs_new)
+    ts = max((str(right[key][0].get("ts", "")) for key in theirs_new), default="")
+    out = []
+    for target in targets:
+        kind = theirs[2][target][0].get("op")
+        change = {}
+        if kind == "sketch":
+            records, more = sketch_state(theirs, target)
+
+            def renumbered(rec):
+                rec = dict(rec)
+                if dimension_record(rec) and (target, record_id(rec)) in owners:
+                    rec = set_num(rec, owners[(target, record_id(rec))])
+                if isinstance(rec.get("expr"), str):
+                    rec["expr"] = rename_dimensions(rec["expr"], renames)
+                return rec
+            changed = [new for new, old in ((renumbered(records[i]), records[i]) for i in sorted(records)) if new != old]
+            delta = {}
+            if changed:
+                delta["constraints"] = changed
+            now = [renumbered(rec) if isinstance(rec, dict) else rec for rec in more]
+            if now != more:
+                delta["more_constraints"] = now
+            if delta:
+                change["geometry_delta"] = delta
+        elif kind == "feature":
+            for key, value in latest_fields(theirs, target, ("inputs", "suppress_if")).items():
+                if rename_strings(value, renames) != value:
+                    change[key] = rename_strings(value, renames)
+        elif kind == "param":
+            value = latest_fields(theirs, target, ("expr",)).get("expr")
+            if isinstance(value, str) and rename_dimensions(value, renames) != value:
+                change["expr"] = rename_dimensions(value, renames)
+        if not change:
+            continue
+        digest = hashlib.sha256("|".join(["dimensions", target] + digest_ids).encode("utf-8")).hexdigest()
+        op = {"op": "edit", "id": str(uuid.UUID(hex=digest[:32], version=4)), "ts": ts, "by": "merge", "target": target, "set": change}
+        out.append((op["id"], (op, json.dumps(op, ensure_ascii=False, separators=(",", ":")))))
+    return out
+
+
 def merge(base_path, ours_path, theirs_path):
     base, ours, theirs = [read(path) for path in (base_path, ours_path, theirs_path)]
     if base[1] != ours[1] or base[1] != theirs[1]:
@@ -224,6 +492,7 @@ def merge(base_path, ours_path, theirs_path):
         ops.setdefault(key, value)
     if [key for key in ops if key in theirs[2]] != [key for key in theirs[2] if key not in removed]:
         raise ValueError("branch operation order conflicts; manual review required")
+    synthesized += renumber_dimensions(base, ours, theirs, left, right)
     for key, value in synthesized:
         ops.setdefault(key, value)
     bodies = dict(ours[3])

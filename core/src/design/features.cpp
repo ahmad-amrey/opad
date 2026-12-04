@@ -18,6 +18,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_LocalOperation.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
@@ -49,14 +50,19 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <GProp_GProps.hxx>
+#include <gp_GTrsf.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
+#include <Geom2d_Curve.hxx>
 #include <TopoDS.hxx>
+#include <gp_Pnt2d.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp_Circ.hxx>
@@ -68,16 +74,22 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <cstdio>
 #include <set>
 #include <sstream>
 #include <tuple>
 
 #include "engine.hpp"
 #include "opad/assets.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_reference.hpp"
 #include "opad/checks.hpp"
+#include "opad/mesh_edit.hpp"
 #include "opad/geometry.hpp"
+#include "opad/kernel_guard.hpp"
 #include "opad/mesh_solid.hpp"
+#include "opad/point_pairs.hpp"
+#include "opad/scan_fit.hpp"
 
 namespace opad::design {
 
@@ -109,10 +121,22 @@ InputSpec pick(const char* name, const char* label, const char* type, int min_co
   return s;
 }
 
+// Points picked in turn with `other`, one each: pairs by position (Align's point pairs).
+InputSpec paired(InputSpec s, const char* other) {
+  s.pairs_with = other;
+  return s;
+}
+
 // A selection whose first pick hands over to the next input, as Fusion's Combine goes from the target to the tools (TODO 11
 // P3); more can still be picked after clicking its box again.
 InputSpec advancing(InputSpec s) {
   s.advance = true;
+  return s;
+}
+
+// An edge input that also takes faces: a picked face stands for its sharp edges (fillet and chamfer, as Fusion does).
+InputSpec with_faces(InputSpec s) {
+  s.faces = true;
   return s;
 }
 
@@ -204,6 +228,29 @@ std::vector<FeatureSpec> build_specs() {
       "Rebuild mesh bodies as solids: regions of facets become planes, cylinders, cones, spheres and tori; the rest stays flat facets. A tolerance of 0 is automatic.",
       {pick("bodies", "Mesh", "bodies", 1, 0), in("tolerance", "Tolerance", "length", "0 mm"), in("angle", "Facet angle", "angle", "35 deg")},
       "new");
+  // Point clouds (opad/point_cloud.hpp, design/cloud_features.cpp): each changes the cloud in place (the timeline keeps
+  // the points as they were), except Slice, which makes the slices as new clouds lying on their planes.
+  add("cloud_outliers", "Remove outliers", "cloud_outliers", "modify",
+      "Drop the points of a cloud that stand apart from the rest: those whose mean distance to their nearest neighbours is over the cloud's mean by more than the ratio of standard deviations.",
+      {pick("bodies", "Point clouds", "bodies", 1, 0), in("neighbours", "Neighbours", "count", "16"), in("ratio", "Standard deviations", "number", "2")});
+  add("cloud_downsample", "Downsample", "cloud_downsample", "modify",
+      "Keep one measured point per voxel (the one nearest the voxel's centre, with its colour and normal): a lighter cloud with the same shape.",
+      {pick("bodies", "Point clouds", "bodies", 1, 0), in("voxel", "Voxel size", "length", "0.5 mm")});
+  add("cloud_normals", "Estimate normals", "cloud_normals", "modify",
+      "Give each point a normal from the plane through its nearest neighbours, turned consistently across the cloud (outward from its middle).",
+      {pick("bodies", "Point clouds", "bodies", 1, 0), in("neighbours", "Neighbours", "count", "16")});
+  add("cloud_crop", "Crop points", "cloud_crop", "modify",
+      "Keep or delete a region of a cloud's points (a lasso, a brush or a box picked on it).",
+      {in("region", "Region", "region"), choice("keep", "Keep", {"inside", "outside"})});
+  // Edit point cloud (opad/cloud_edit.hpp, the app's mode of that name): points moved by brushes, deleted and added by hand,
+  // stored compactly (moved ordinals with their offsets, deleted ranges, the new points) against the cloud as it was.
+  add("cloud_edit", "Edit point cloud", "cloud_edit", "modify",
+      "Sculpt a scan by hand: points pushed in or pulled out under a brush, smoothed onto their surface, deleted, and new ones added on the surface where the scan left a hole.",
+      {pick("bodies", "Point cloud", "bodies", 1, 1), in("edit", "Changes", "cloud_edit", json::object())});
+  add("cloud_slice", "Slice points", "cloud_slice", "create",
+      "The points within a band either side of a plane, laid onto it as a 2D profile to sketch over or turn into sketch geometry; several slices step along the plane's normal.",
+      {pick("bodies", "Point cloud", "bodies", 1, 1), in("plane", "Plane", "plane", xy), in("offset", "Offset", "length", "0 mm"),
+       in("band", "Band (each side)", "length", "0.25 mm"), in("count", "Slices", "count", "1"), in("spacing", "Spacing", "length", "5 mm")});
   add("hole", "Hole", "hole", "create",
       "Drill at points: sketch points drill into the material behind the sketch; vertices and points in space into the nearest body's face (its inward normal), or along Direction when given.",
       {pick("points", "Points", "points", 1, 0), choice("type", "Type", {"simple", "counterbore", "countersink"}), in("diameter", "Diameter", "length", "5 mm"),
@@ -212,9 +259,10 @@ std::vector<FeatureSpec> build_specs() {
        in("cb_depth", "Counterbore depth", "length", "3 mm", "type=counterbore"), in("cs_diameter", "Countersink diameter", "length", "10 mm", "type=countersink"),
        in("cs_angle", "Countersink angle", "angle", "90 deg", "type=countersink"), in("direction", "Direction (default: into the material)", "axis", nullptr, "", true),
        in("flip", "Flip direction", "bool", false), pick("targets", "Bodies to drill", "bodies", 0, 0)});
-  add("fillet", "Fillet", "fillet", "modify", "Round edges.", {pick("edges", "Edges", "edges", 1, 0), in("radius", "Radius", "length", "2 mm")});
-  add("chamfer", "Chamfer", "chamfer", "modify", "Bevel edges.",
-      {pick("edges", "Edges", "edges", 1, 0), choice("type", "Type", {"equal", "two"}), in("distance", "Distance", "length", "2 mm"), in("distance2", "Second distance", "length", "2 mm", "type=two")});
+  add("fillet", "Fillet", "fillet", "modify", "Round edges; a picked face rounds all its edges.",
+      {with_faces(pick("edges", "Edges", "edges", 1, 0)), in("radius", "Radius", "length", "2 mm")});
+  add("chamfer", "Chamfer", "chamfer", "modify", "Bevel edges; a picked face bevels all its edges.",
+      {with_faces(pick("edges", "Edges", "edges", 1, 0)), choice("type", "Type", {"equal", "two"}), in("distance", "Distance", "length", "2 mm"), in("distance2", "Second distance", "length", "2 mm", "type=two")});
   add("shell", "Shell", "shell", "modify", "Hollow a body; the picked faces are removed and become openings.",
       {pick("faces", "Faces to remove", "faces", 0, 0), pick("bodies", "Bodies to hollow (no opening)", "bodies", 0, 0), in("thickness", "Thickness", "length", "1 mm"),
        choice("direction", "Direction", {"inside", "outside"})});
@@ -224,11 +272,48 @@ std::vector<FeatureSpec> build_specs() {
   // TODO 11 UI-97: deleting a detail of an imported or dumb body is an op in the timeline.
   add("remove_faces", "Remove faces", "removeFaces", "modify",
       "Delete faces and close the gap by extending the faces around them (holes, fillets, chamfers, bosses, imported details).", {pick("faces", "Faces", "faces", 1, 0)});
-  add("scale", "Scale", "scale", "modify", "Resize bodies uniformly.", {pick("bodies", "Bodies", "bodies", 1, 0), in("factor", "Factor", "number", "2"), choice("about", "About", {"origin", "centre"})});
-  add("combine", "Combine", "combine", "combine", "Join, cut or intersect bodies.",
-      {advancing(pick("target", "Target bodies", "bodies", 1, 0)), pick("tools", "Tool bodies", "bodies", 1, 0), choice("operation", "Operation", {"join", "cut", "intersect"}), in("keep_tools", "Keep tools", "bool", false)});
-  add("split", "Split body", "split", "combine", "Cut bodies in two along a plane.", {pick("bodies", "Bodies", "bodies", 1, 0), in("plane", "Splitting plane", "plane")});
-  add("mirror", "Mirror", "mirror", "pattern", "Mirrored copies of bodies.", {pick("bodies", "Bodies", "bodies", 1, 0), in("plane", "Mirror plane", "plane")}, "new");
+  // Scale (meshes too, mesh_features.cpp): by one factor, a percentage, a factor per axis, or to a size (the picked bodies'
+  // box together; Lock proportions scales all three axes by the first size given). An older op has no mode: a factor
+  // ("mode=|factor" holds while mode is missing).
+  add("scale", "Scale", "scale", "modify",
+      "Resize bodies and meshes: by a factor, a percentage, a factor per axis, or to a size in millimetres (0 keeps an axis as it is). "
+      "About the origin, each body's centre, or the middle of its bottom (it stays on the bed).",
+      {pick("bodies", "Bodies", "bodies", 1, 0), choice("mode", "Scale by", {"factor", "percent", "axes", "size"}), in("factor", "Factor", "number", "2", "mode=|factor"),
+       in("percent", "Percent", "number", "100", "mode=percent"), in("factor_x", "X scale", "number", "1", "mode=axes"),
+       in("factor_y", "Y scale", "number", "1", "mode=axes"), in("factor_z", "Z scale", "number", "1", "mode=axes"),
+       in("size_x", "X size", "length", "0 mm", "mode=size"), in("size_y", "Y size", "length", "0 mm", "mode=size"),
+       in("size_z", "Z size", "length", "0 mm", "mode=size"), in("lock", "Lock proportions", "bool", true, "mode=size"),
+       choice("about", "About", {"origin", "centre", "bed"})});
+  // Combine takes meshes (mesh_features.cpp): when any body is a mesh the Boolean is a mesh Boolean (Manifold), solids
+  // meshed on a copy at the tolerance (0: automatic), and the result is a mesh.
+  add("combine", "Combine", "combine", "combine", "Join, cut or intersect bodies; with a mesh among them the result is a mesh (solids are meshed at the tolerance).",
+      {advancing(pick("target", "Target bodies", "bodies", 1, 0)), pick("tools", "Tool bodies", "bodies", 1, 0), choice("operation", "Operation", {"join", "cut", "intersect"}), in("keep_tools", "Keep tools", "bool", false),
+       in("tolerance", "Mesh tolerance (solids)", "length", "0 mm")});
+  add("split", "Split body", "split", "combine", "Cut bodies in two along a plane; a closed mesh's cut faces are capped. Keep both halves or one side.",
+      {pick("bodies", "Bodies", "bodies", 1, 0), in("plane", "Splitting plane", "plane"), choice("keep", "Keep", {"both", "above", "below"})});
+  add("split_parts", "Split into parts", "splitParts", "combine",
+      "Make each separate piece of a body its own body: a mesh's disconnected shells, a body's separate solids.", {pick("bodies", "Bodies", "bodies", 1, 0)});
+  // Print prep on meshes (mesh_features.cpp, opad/mesh_edit.hpp). Drop to bed places bodies as they are (Out::placed).
+  add("drop_to_bed", "Drop to bed", "dropToBed", "body",
+      "Move bodies straight down (or up) until their lowest point is on the bed (Z = 0), each by itself; optionally centred on the bed's origin too.",
+      {pick("bodies", "Bodies", "bodies", 1, 0), in("center", "Centre on the bed", "bool", false)});
+  add("mesh_repair", "Repair mesh", "meshRepair", "modify",
+      "Make meshes printable: weld vertices, drop degenerate and duplicate triangles, turn every triangle outward and close holes. "
+      "The result reports what was found before and what is left (open and non-manifold edges, self-intersections).",
+      {pick("bodies", "Meshes", "bodies", 1, 0), in("weld", "Weld within", "length", "0 mm"), in("fill_holes", "Close holes", "bool", true),
+       in("max_hole_edges", "Largest hole (edges, 0: any)", "count", "0", "fill_holes=true"), in("orient", "Fix orientation", "bool", true),
+       in("clean", "Remove degenerate and duplicate triangles", "bool", true)});
+  add("mesh_simplify", "Simplify mesh", "meshSimplify", "modify",
+      "Fewer triangles with the same shape: to a share of the triangles, to a count, or as far as a tolerance allows (edges collapsed by least error).",
+      {pick("bodies", "Meshes", "bodies", 1, 0), choice("mode", "Reduce to", {"ratio", "count", "tolerance"}), in("ratio", "Percent of triangles", "number", "50", "mode=ratio"),
+       in("count", "Triangles", "count", "100000", "mode=count"), in("tolerance", "Tolerance", "length", "0.05 mm", "mode=tolerance"),
+       in("keep_borders", "Keep open edges", "bool", true)});
+  // name_map: words swapped in the copies' names ("R=L, Right=Left", or {"R": "L"} from an agent), and the component a copy
+  // goes into, when its source's has a sibling of the swapped name (engine.cpp materialize). Used when the copies are made.
+  add("mirror", "Mirror", "mirror", "pattern",
+      "Mirrored copies of bodies. Swap in names (e.g. R=L, Right=Left) names each copy after its source with those words swapped, "
+      "and puts it in the component whose name swaps so, beside its source's.",
+      {pick("bodies", "Bodies", "bodies", 1, 0), in("plane", "Mirror plane", "plane"), in("name_map", "Swap in names", "names", "", "", true)}, "new");
   add("pattern_rect", "Rectangular pattern", "patternRect", "pattern", "Copies of bodies in rows and columns.",
       {pick("bodies", "Bodies", "bodies", 1, 0), in("axis", "Direction", "axis", json{{"base", "x"}}), in("count", "Count", "count", "3"), in("spacing", "Spacing", "length", "20 mm"),
        in("second", "Second direction", "bool", false), in("axis2", "Direction 2", "axis", json{{"base", "y"}}, "second=true"), in("count2", "Count 2", "count", "2", "second=true"),
@@ -246,23 +331,43 @@ std::vector<FeatureSpec> build_specs() {
   // A point, line or plane of the bodies (From) onto another (To): moved, turned, or both, as one; placed as they are, like a
   // linked file's Move (align_motion). Faces put together face each other; Flip lays them flush. Sketches take the same
   // inputs through align_sketch_plane.
+  // Point pairs: points picked on the bodies (a scan) and the matching points on the target (its CAD body, another body, a
+  // sketch), in turn; the rigid move that lines them all up best (opad/point_pairs.hpp), one stray pair left out.
   add("align", "Align", "align", "body",
-      "Put a point, line or face of bodies or components onto another point, line or plane: a face on a face, an edge along an edge, a hole on an axis.",
-      {pick("bodies", "Bodies", "bodies", 1, 0), choice("from", "Align", {"plane", "line", "point"}), in("from_plane", "From face or plane", "plane", nullptr, "from=plane"),
+      "Put a point, line or face of bodies or components onto another point, line or plane: a face on a face, an edge along an edge, a hole on an axis. "
+      "Point pairs: points on the bodies and the matching points on the target, in turn (three pairs or more); the move that lines them all up best, a stray pair left out. "
+      "3-2-1 steps: a primary plane onto a plane, a secondary line or plane that keeps it, a tertiary point or plane that keeps both.",
+      {pick("bodies", "Bodies", "bodies", 1, 0), choice("from", "Align", {"plane", "line", "point", "point_pairs", "sequence"}), in("from_plane", "From face or plane", "plane", nullptr, "from=plane"),
        in("from_line", "From edge or axis", "axis", nullptr, "from=line"), pick("from_point", "From point", "points", 1, 1, "from=point"),
-       choice("to", "Onto", {"plane", "line", "point"}), in("to_plane", "To face or plane", "plane", nullptr, "to=plane"),
-       in("to_line", "To edge or axis", "axis", nullptr, "to=line"), pick("to_point", "To point", "points", 1, 1, "to=point"),
-       choice("motion", "Motion", {"move_and_rotate", "move", "rotate"}), in("flip", "Flip", "bool", false), in("offset", "Offset", "length", "0 mm", "to=plane"),
-       in("angle", "Turn about it", "angle", "0 deg", "to=plane|line")});
+       paired(pick("from_points", "Points on the bodies", "points", 1, 0, "from=point_pairs"), "to_points"),
+       paired(pick("to_points", "Matching points on the target", "points", 1, 0, "from=point_pairs"), "from_points"),
+       in("drop_outlier", "Leave out a stray pair", "bool", true, "from=point_pairs"),
+       in("primary_from", "Primary: plane of the bodies", "plane", nullptr, "from=sequence"), in("primary_to", "Primary: onto plane", "plane", nullptr, "from=sequence"),
+       choice("secondary", "Secondary", {"line", "plane", "none"}, "from=sequence"),
+       in("secondary_from_line", "Secondary: line of the bodies", "axis", nullptr, "secondary=line,from=sequence", true),
+       in("secondary_to_line", "Secondary: onto line", "axis", nullptr, "secondary=line,from=sequence", true),
+       in("secondary_from_plane", "Secondary: plane of the bodies", "plane", nullptr, "secondary=plane,from=sequence", true),
+       in("secondary_to_plane", "Secondary: onto plane", "plane", nullptr, "secondary=plane,from=sequence", true),
+       choice("tertiary", "Tertiary", {"point", "plane", "none"}, "from=sequence"),
+       pick("tertiary_from_point", "Tertiary: point of the bodies", "points", 0, 1, "tertiary=point,from=sequence"),
+       pick("tertiary_to_point", "Tertiary: onto point", "points", 0, 1, "tertiary=point,from=sequence"),
+       in("tertiary_from_plane", "Tertiary: plane of the bodies", "plane", nullptr, "tertiary=plane,from=sequence", true),
+       in("tertiary_to_plane", "Tertiary: onto plane", "plane", nullptr, "tertiary=plane,from=sequence", true),
+       choice("to", "Onto", {"plane", "line", "point"}, "from=plane|line|point"), in("to_plane", "To face or plane", "plane", nullptr, "to=plane,from=plane|line|point"),
+       in("to_line", "To edge or axis", "axis", nullptr, "to=line,from=plane|line|point"), pick("to_point", "To point", "points", 1, 1, "to=point,from=plane|line|point"),
+       choice("motion", "Motion", {"move_and_rotate", "move", "rotate"}, "from=plane|line|point"), in("flip", "Flip", "bool", false, "from=plane|line|point|sequence"),
+       in("offset", "Offset", "length", "0 mm", "to=plane,from=plane|line|point"), in("angle", "Turn about it", "angle", "0 deg", "to=plane|line,from=plane|line|point"),
+       in("frame", "Origin and X onto the plane's too", "bool", false, "to=plane,from=plane|line|point")});
   add("remove", "Remove", "delete", "body", "Take bodies out of the design from here on (history is kept).", {pick("bodies", "Bodies", "bodies", 1, 0)});
   add("plane", "Construction plane", "plane", "construct", "A plane to sketch on or to mirror, split and draft about.",
       {choice("mode", "Type", {"offset", "angle", "midplane", "three_points", "point_normal"}), in("plane", "From plane", "plane", xy, "mode=offset|angle|midplane"),
        in("distance", "Distance", "length", "10 mm", "mode=offset"), in("axis", "About axis", "axis", json{{"base", "x"}}, "mode=angle"), in("angle", "Angle", "angle", "45 deg", "mode=angle"),
-       in("plane2", "Second plane", "plane", nullptr, "mode=midplane"), pick("points", "Three points", "points", 3, 3, "mode=three_points"),
+       in("plane2", "Second plane", "plane", nullptr, "mode=midplane"), pick("points", "Three or more points (best fit)", "points", 3, 0, "mode=three_points"),
        pick("point", "Through point", "points", 1, 1, "mode=point_normal"), in("normal", "Normal along", "axis", nullptr, "mode=point_normal")});
   add("axis", "Construction axis", "axis", "construct", "An axis to revolve or pattern about.",
-      {choice("mode", "Type", {"edge", "two_points", "normal"}), in("edge", "Edge or round face", "axis", nullptr, "mode=edge"), pick("points", "Two points", "points", 2, 2, "mode=two_points"),
-       in("plane", "Plane", "plane", xy, "mode=normal"), pick("point", "Through point", "points", 1, 1, "mode=normal")});
+      {choice("mode", "Type", {"edge", "two_points", "normal", "two_planes"}), in("edge", "Edge or round face", "axis", nullptr, "mode=edge"), pick("points", "Two or more points (best fit)", "points", 2, 0, "mode=two_points"),
+       in("plane", "Plane", "plane", xy, "mode=normal|two_planes"), pick("point", "Through point", "points", 1, 1, "mode=normal"),
+       in("plane2", "Second plane", "plane", nullptr, "mode=two_planes")});
   // Gap log #10: a check kept in the timeline, run again whenever its bodies change.
   add("interference", "Interference check", "interference", "construct",
       "Bodies that overlap, or come closer than the clearance, stored with the design and checked again whenever they change. With Fail on, a finding is an error.",
@@ -320,6 +425,8 @@ json feature_specs_json() {
       if (!i.def.is_null()) j["default"] = i.def;
       if (!i.choices.empty()) j["choices"] = i.choices;
       if (!i.show_if.empty()) j["show_if"] = i.show_if;
+      if (!i.pairs_with.empty()) j["pairs_with"] = i.pairs_with;
+      if (i.faces) j["faces"] = true;
       if (i.optional) j["optional"] = true;
       if (i.type == "bodies" || i.type == "faces" || i.type == "edges" || i.type == "profiles" || i.type == "points") {
         j["min"] = i.min_count;
@@ -376,6 +483,48 @@ TopoDS_Shape healed(const TopoDS_Shape& s) {
   ShapeFix_Shape fix(s);
   fix.Perform();
   return fix.Shape();
+}
+
+// Why an offset join failed, as far as it can be told: the faces that come closer than `gap` to a face they do not touch
+// (share no vertex with), closest first, as ": face 12 (plane) and face 4 (bspline) are 1.3 mm apart, ...". Their offsets
+// run into each other, which the join cannot always close. Empty when there are none, or too many faces to look (> 400).
+std::string close_faces(const TopoDS_Shape& body, double gap) {
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(body, TopAbs_FACE, faces);
+  const int n = faces.Extent();
+  if (n > 400) return {};
+  std::vector<Bnd_Box> boxes(size_t(n) + 1);
+  std::vector<std::set<int>> corners(size_t(n) + 1);  // vertex ids per face, to tell faces that touch
+  TopTools_IndexedMapOfShape vertices;
+  for (int i = 1; i <= n; ++i) {
+    BRepBndLib::Add(faces(i), boxes[size_t(i)]);
+    for (TopExp_Explorer v(faces(i), TopAbs_VERTEX); v.More(); v.Next()) corners[size_t(i)].insert(vertices.Add(v.Current()));
+  }
+  auto kind = [&](int i) {
+    static const char* const names[] = {"plane", "cylinder", "cone", "sphere", "torus", "bezier", "bspline", "revolution", "extrusion", "offset", "other"};
+    const int t = int(BRepAdaptor_Surface(TopoDS::Face(faces(i))).GetType());
+    return std::string(t >= 0 && t < 11 ? names[t] : "other");
+  };
+  std::vector<std::tuple<double, int, int>> close;
+  for (int i = 1; i <= n; ++i)
+    for (int j = i + 1; j <= n; ++j) {
+      if (boxes[size_t(i)].Distance(boxes[size_t(j)]) >= gap) continue;
+      const auto& a = corners[size_t(i)];
+      if (std::any_of(corners[size_t(j)].begin(), corners[size_t(j)].end(), [&](int v) { return a.count(v) > 0; })) continue;
+      BRepExtrema_DistShapeShape d(faces(i), faces(j), Extrema_ExtFlag_MIN);
+      if (d.IsDone() && d.Value() < gap - 1e-6) close.push_back({d.Value(), i, j});
+    }
+  if (close.empty()) return {};
+  std::sort(close.begin(), close.end());
+  std::string out = ": ";
+  for (size_t k = 0; k < close.size() && k < 3; ++k) {
+    const auto& [dist, i, j] = close[k];
+    char mm[32];
+    std::snprintf(mm, sizeof mm, "%.2f", dist);
+    out += std::string(k ? ", " : "") + "face " + std::to_string(i - 1) + " (" + kind(i) + ") and face " + std::to_string(j - 1) + " (" + kind(j) + ") are " + mm + " mm apart";
+  }
+  if (close.size() > 3) out += " (and " + std::to_string(close.size() - 3) + " more pairs)";
+  return out + ", closer than the thickness";
 }
 
 // A solid with negative volume is inside out (revolving the other way round, mirrored input).
@@ -471,6 +620,47 @@ TopoDS_Shape same_in(const TopoDS_Shape& body, const TopoDS_Shape& sub) {
   for (TopExp_Explorer ex(body, sub.ShapeType()); ex.More(); ex.Next())
     if (ex.Current().IsPartner(sub) && same_place(ex.Current().Location().Transformation())) return ex.Current();
   throw Error("a referenced entity is not part of its body any more");
+}
+
+// A face's edges a fillet or chamfer can take (a picked face stands for them): each once, in the body's frame, without a
+// seam or degenerate edge, an edge on one face only, or one where its two faces meet tangentially (outward normals within
+// a degree of each other at a quarter, the middle and three quarters of it).
+std::vector<TopoDS_Edge> sharp_edges_of(const TopoDS_Shape& body, const TopoDS_Face& face) {
+  TopTools_IndexedDataMapOfShapeListOfShape faces_of;
+  TopExp::MapShapesAndUniqueAncestors(body, TopAbs_EDGE, TopAbs_FACE, faces_of);
+  auto normal = [](const TopoDS_Face& f, const TopoDS_Edge& e, double t, gp_Dir& out) {
+    double a = 0, b = 0;
+    const Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(e, f, a, b);
+    if (pc.IsNull()) return false;
+    const gp_Pnt2d uv = pc->Value(a + (b - a) * t);
+    gp_Pnt p;
+    gp_Vec du, dv;
+    BRepAdaptor_Surface(f, Standard_False).D1(uv.X(), uv.Y(), p, du, dv);
+    const gp_Vec n = du.Crossed(dv);
+    if (n.Magnitude() < 1e-12) return false;
+    out = gp_Dir(f.Orientation() == TopAbs_REVERSED ? n.Reversed() : n);
+    return true;
+  };
+  std::vector<TopoDS_Edge> out;
+  TopTools_IndexedMapOfShape seen;
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+    if (seen.Contains(e) || BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) continue;
+    seen.Add(e);
+    const int k = faces_of.FindIndex(e);
+    if (k == 0 || faces_of(k).Extent() != 2) continue;
+    const TopoDS_Face f1 = TopoDS::Face(faces_of(k).First()), f2 = TopoDS::Face(faces_of(k).Last());
+    bool sharp = false;
+    for (double t : {0.25, 0.5, 0.75}) {
+      gp_Dir n1, n2;
+      if (!normal(f1, e, t, n1) || !normal(f2, e, t, n2) || n1.Angle(n2) > M_PI / 180) {
+        sharp = true;
+        break;
+      }
+    }
+    if (sharp) out.push_back(TopoDS::Edge(same_in(body, e)));
+  }
+  return out;
 }
 
 struct Profiles {
@@ -575,6 +765,8 @@ Points resolve_points(const Ctx& ctx, const json& refs) {
       out.at.push_back(pnt(p.point));
     } else if (auto free = free_point(r)) {  // "point/x,y,z", {"point": [x, y, z]} or [x, y, z] (gap log #14)
       out.at.push_back(*free);
+    } else if (auto node = mesh_point(ctx, r)) {  // a mesh's vertex (a scan's node)
+      out.at.push_back(*node);
     } else {
       const ResolvedRef v = ctx.resolve(r);
       if (v.sub.ShapeType() != TopAbs_VERTEX) throw Error("pick sketch points or vertices");
@@ -733,11 +925,22 @@ TopoDS_Face big_plane_face(const Frame& f, double half) {
   return BRepBuilderAPI_MakeFace(frame_plane(f), -half, half, -half, half).Face();
 }
 
+// How far an extent may have to run: twice the diagonal of everything in the scene. Meshes and point clouds count (an
+// extrude "to all" reaches through a scan too), measured on their nodes: node_shape refuses them, and a mesh face has no
+// surface for box_of to bound.
 double scene_reach(const Ctx& ctx, const TopoDS_Shape& extra) {
   Bnd_Box box = box_of(extra);
   for (const auto& id : ctx.scene.all_bodies()) {
     const Node* n = ctx.scene.node(id);
-    if (n && (!n->body_missing || ctx.fresh.count(n->body_key))) box.Add(box_of(ctx.node_shape(id)));
+    if (!n || (n->body_missing && !ctx.fresh.count(n->body_key))) continue;
+    if (n->representation == "points" || ctx.is_mesh(id)) {
+      TopoDS_Shape shape = ctx.key_shape(n->body_key);
+      const gp_Trsf t = ctx.node_trsf(id);
+      if (t.Form() != gp_Identity) shape = shape.Moved(TopLoc_Location(t));
+      BRepBndLib::Add(shape, box, Standard_True);
+    } else {
+      box.Add(box_of(ctx.node_shape(id)));
+    }
   }
   if (box.IsVoid()) return 1000.0;
   return std::sqrt(box.SquareExtent()) * 2.0 + 10.0;
@@ -1601,16 +1804,74 @@ struct Blend {
   bool two = false;  // chamfer with two distances
   double r = 0, r2 = 0;
 };
-std::optional<TopoDS_Shape> blend_edges(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const Blend& how, double scale = 1,
-                                        std::vector<std::vector<TopoDS_Edge>>* follow = nullptr) {
+
+// Where an edge runs and how long it is: to find it again in a result the kernel rebuilt.
+struct EdgeMark {
+  gp_Pnt mid;
+  double length = 0, tolerance = 0;
+};
+std::optional<EdgeMark> edge_mark(const TopoDS_Edge& e) {
+  if (BRep_Tool::Degenerated(e)) return std::nullopt;
+  BRepAdaptor_Curve c(e);
+  return EdgeMark{c.Value((c.FirstParameter() + c.LastParameter()) / 2), GCPnts_AbscissaPoint::Length(c), BRep_Tool::Tolerance(e)};
+}
+
+// A blend's result for each edge of `group` (edges of the blended body): its images. The edges of the blended contours
+// (an edge takes its whole tangent chain along) are gone into the blend. One the kernel only rebuilt (a fillet remakes the
+// faces around it, and IsDeleted says yes for edges it never touched: one edge of a spline outline at a time used to
+// carry 2 of 198 waiting edges over and drop the rest, so the fillet "succeeded" with almost none of them) is found in the
+// result by where it runs. False when one is not found: the sequence cannot go on without it.
+bool carry_edges(BRepFilletAPI_LocalOperation& local, BRepBuilderAPI_MakeShape& mk, const TopoDS_Shape& result, std::vector<TopoDS_Edge>& group) {
+  TopTools_IndexedMapOfShape taken, kept;
+  for (int c = 1; c <= local.NbContours(); ++c)
+    for (int k = 1; k <= local.NbEdges(c); ++k) taken.Add(local.Edge(c, k));
+  TopExp::MapShapes(result, TopAbs_EDGE, kept);
+  std::vector<std::pair<TopoDS_Edge, EdgeMark>> marks;  // the result's edges, measured once when first needed
+  std::vector<TopoDS_Edge> carried;
+  for (const auto& e : group) {
+    if (taken.Contains(e)) continue;
+    const TopTools_ListOfShape& images = mk.Modified(e);
+    if (!images.IsEmpty()) {
+      for (TopTools_ListIteratorOfListOfShape it(images); it.More(); it.Next())
+        if (it.Value().ShapeType() == TopAbs_EDGE) carried.push_back(TopoDS::Edge(it.Value()));
+      continue;
+    }
+    if (kept.Contains(e)) {
+      carried.push_back(e);
+      continue;
+    }
+    const auto mine = edge_mark(e);
+    if (!mine) continue;  // a degenerated edge has nothing to blend
+    if (marks.empty())
+      for (int i = 1; i <= kept.Extent(); ++i)
+        if (const auto m = edge_mark(TopoDS::Edge(kept(i)))) marks.push_back({TopoDS::Edge(kept(i)), *m});
+    const TopoDS_Edge* same = nullptr;
+    for (const auto& [candidate, m] : marks) {
+      const double reach = 1e-3 + 2 * std::max(mine->tolerance, m.tolerance);
+      if (m.mid.Distance(mine->mid) <= reach && std::abs(m.length - mine->length) <= reach + 1e-4 * mine->length) {
+        same = &candidate;
+        break;
+      }
+    }
+    if (!same) return false;
+    carried.push_back(*same);
+  }
+  group = std::move(carried);
+  return true;
+}
+
+// `faulty`: when a fillet is not done, the edges of the contours the kernel could not blend.
+std::optional<TopoDS_Shape> blend_edges_unguarded(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const Blend& how, double scale,
+                                                  std::vector<std::vector<TopoDS_Edge>>* follow, std::vector<TopoDS_Edge>* faulty) {
   try {
     std::unique_ptr<BRepFilletAPI_MakeFillet> fillet;
     std::unique_ptr<BRepFilletAPI_MakeChamfer> chamfer;
     BRepBuilderAPI_MakeShape* mk = nullptr;
+    BRepFilletAPI_LocalOperation* local = nullptr;
     if (how.fillet) {
       fillet = std::make_unique<BRepFilletAPI_MakeFillet>(body);
       for (const auto& e : edges) fillet->Add(how.r * scale, e);
-      mk = fillet.get();
+      mk = local = fillet.get();
     } else {
       chamfer = std::make_unique<BRepFilletAPI_MakeChamfer>(body);
       TopTools_IndexedDataMapOfShapeListOfShape faces;
@@ -1623,28 +1884,36 @@ std::optional<TopoDS_Shape> blend_edges(const TopoDS_Shape& body, const std::vec
         if (!faces.Contains(e) || faces.FindFromKey(e).IsEmpty()) throw Error("an edge to chamfer has no face");
         chamfer->Add(how.r * scale, how.r2 * scale, e, TopoDS::Face(faces.FindFromKey(e).First()));
       }
-      mk = chamfer.get();
+      mk = local = chamfer.get();
     }
     mk->Build();
-    if (!mk->IsDone()) return std::nullopt;
+    if (!mk->IsDone()) {
+      if (faulty && fillet)
+        for (int i = 1; i <= fillet->NbFaultyContours(); ++i) {
+          const int c = fillet->FaultyContour(i);
+          for (int k = 1; k <= fillet->NbEdges(c); ++k) faulty->push_back(fillet->Edge(c, k));
+        }
+      return std::nullopt;
+    }
     const TopoDS_Shape result = mk->Shape();
     if (solids_of(result).empty()) return std::nullopt;
     if (follow)
-      for (auto& group : *follow) {
-        std::vector<TopoDS_Edge> carried;
-        for (const auto& e : group) {
-          if (mk->IsDeleted(e)) continue;
-          const TopTools_ListOfShape& images = mk->Modified(e);
-          if (images.IsEmpty()) carried.push_back(e);
-          for (TopTools_ListIteratorOfListOfShape it(images); it.More(); it.Next())
-            if (it.Value().ShapeType() == TopAbs_EDGE) carried.push_back(TopoDS::Edge(it.Value()));
-        }
-        group = std::move(carried);
-      }
+      for (auto& group : *follow)
+        if (!carry_edges(*local, *mk, result, group)) return std::nullopt;
     return result;
   } catch (const Standard_Failure&) {
     return std::nullopt;
   }
+}
+// The kernel can also fault outright: an access violation in ChFi3d (BRep_Tool::CurveOnSurface from StartSol, on top edges
+// of joined extrusions with short spline edges and walls thinner than the blend, 2026-11-26) ended the whole app. Under
+// the kernel guard the fault is a Standard_Failure at ChFi3d's own try block (it then reports the contour faulty and the
+// fillet not done) or, outside one, an empty result here: either way one more "does not fit", so the caller's refusal and
+// its search for a size that fits carry on.
+std::optional<TopoDS_Shape> blend_edges(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const Blend& how, double scale = 1,
+                                        std::vector<std::vector<TopoDS_Edge>>* follow = nullptr, std::vector<TopoDS_Edge>* faulty = nullptr) {
+  auto done = kernel_guarded([&] { return blend_edges_unguarded(body, edges, how, scale, follow, faulty); });
+  return done ? *done : std::nullopt;
 }
 
 // The same edges blended one at a time, each on the result of the last: what a fillet of several edges together cannot
@@ -1668,11 +1937,11 @@ std::optional<TopoDS_Shape> blend_one_by_one(const Ctx& ctx, const TopoDS_Shape&
   return current;
 }
 
-std::vector<TopoDS_Shape> world_bodies(const Ctx& ctx, const json& refs, std::vector<std::string>* ids = nullptr) {
+std::vector<TopoDS_Shape> world_bodies(const Ctx& ctx, const json& refs, std::vector<std::string>* ids = nullptr, bool meshes = false) {
   std::vector<TopoDS_Shape> out;
   const std::vector<std::string> nodes = body_ids(ctx, refs);
   if (nodes.empty()) throw Error("pick at least one body");
-  for (const auto& id : nodes) out.push_back(ctx.node_shape(id));
+  for (const auto& id : nodes) out.push_back(meshes ? ctx.any_shape(id) : ctx.node_shape(id));
   if (ids) *ids = nodes;
   return out;
 }
@@ -1711,6 +1980,7 @@ struct AlignGeo {
   enum Kind { Point, Line, Plane } kind = Point;
   gp_Pnt at;
   gp_Dir dir;
+  gp_Dir x = gp_Dir(1, 0, 0);  // a plane's x (its frame's), for Align's "frame"
 };
 
 AlignGeo align_geo(const Ctx& ctx, const json& in, const std::string& side) {
@@ -1730,6 +2000,7 @@ AlignGeo align_geo(const Ctx& ctx, const json& in, const std::string& side) {
     g.kind = AlignGeo::Plane;
     g.at = pnt(f.origin);
     g.dir = gp_Dir(vec(f.normal()));
+    g.x = gp_Dir(vec(f.x));
   } else {
     throw Error("align: \"" + side + "\" must be point, line or plane");
   }
@@ -1760,11 +2031,168 @@ gp_Pnt nearest_on(const gp_Pnt& p, const gp_Pnt& o, const gp_Dir& d) { return o.
 
 }  // namespace
 
-gp_Trsf align_motion(const Ctx& ctx, const json& in, bool facing) {
+// Point pairs: from_points[i] onto to_points[i], the least-squares rigid move; what each pair is off by after it into
+// `report` (the result's "pairs", "rms", "max_residual", "dropped_pair" 1-based, "note").
+static gp_Trsf pair_motion(const Ctx& ctx, const json& in, json* report) {
+  const Points from = resolve_points(ctx, in.value("from_points", json()));
+  const Points to = resolve_points(ctx, in.value("to_points", json()));
+  if (from.at.empty()) throw Error("pick points on the bodies and the matching points on the target, in turn");
+  const pairs::PairFit fit = pairs::fit_pairs(from.at, to.at, in.value("drop_outlier", true));
+  if (report) {
+    json list = json::array();
+    for (size_t i = 0; i < from.at.size(); ++i)
+      list.push_back({{"pair", i + 1},
+                      {"from", {from.at[i].X(), from.at[i].Y(), from.at[i].Z()}},
+                      {"to", {to.at[i].X(), to.at[i].Y(), to.at[i].Z()}},
+                      {"residual", fit.residuals[i]},
+                      {"used", int(i) != fit.dropped}});
+    (*report)["pairs"] = list;
+    (*report)["rms"] = fit.rms;
+    (*report)["max_residual"] = fit.max;
+    if (fit.dropped >= 0) {
+      (*report)["dropped_pair"] = fit.dropped + 1;
+      char text[160];
+      std::snprintf(text, sizeof text, "pair %d left out: %.3g mm off, the others %.3g mm rms", fit.dropped + 1, fit.residuals[size_t(fit.dropped)], fit.rms);
+      (*report)["note"] = text;
+    }
+  }
+  return fit.motion;
+}
+
+json point_positions(const Document& doc, const Scene& scene, const json& refs, const Cancel& cancel) {
+  const ParamTable params = scene_parameters(scene);  // with every sketch dimension (d1, d2...)
+  const std::map<std::string, TopoDS_Shape> fresh;
+  const Ctx ctx{doc, params, scene, fresh, cancel};
+  json out = json::array();
+  if (!refs.is_array()) return out;
+  for (const auto& r : refs) {
+    ctx.check_cancel();
+    try {
+      const Points p = resolve_points(ctx, json::array({r}));
+      out.push_back(p.at.empty() ? json() : json::array({p.at[0].X(), p.at[0].Y(), p.at[0].Z()}));
+    } catch (const std::exception&) {
+      out.push_back(json());
+    }
+  }
+  return out;
+}
+
+// 3-2-1 (the reverse-engineering way): Primary, a plane onto a plane (fixes three: it is flush or facing, slides in the plane
+// and turns about its normal are free); Secondary, a line along a line or a plane onto a plane, solved with only that turn
+// and an in-plane slide (a line leaves the slide along it free; a plane the slide along the two planes' meeting); Tertiary,
+// a point onto a point or a plane onto a plane, solved with only the last slide. Each step keeps what the earlier ones fixed.
+// A step not given yet is skipped; `report` gets "free" (what is still free: slides and turns with their directions) and
+// "steps" (the steps that applied).
+static gp_Trsf sequence_motion(const Ctx& ctx, const json& in, bool facing, json* report) {
+  auto given = [&](const char* key) {
+    const json v = in.value(key, json());
+    return !(v.is_null() || (v.is_array() && v.empty()));
+  };
+  auto flat = [](const gp_Vec& v, const gp_Dir& n) { return v - gp_Vec(n) * v.Dot(gp_Vec(n)); };  // v laid into the plane square to n
+  auto signed_angle = [](const gp_Vec& a, const gp_Vec& b, const gp_Dir& about) { return std::atan2(a.Crossed(b).Dot(gp_Vec(about)), a.Dot(b)); };
+  if (!given("primary_from") || !given("primary_to")) throw Error("pick the primary planes: a plane of the bodies and the plane it goes onto");
+  const Frame pf = ctx.plane(in["primary_from"]), pt = ctx.plane(in["primary_to"]);
+  const gp_Dir na(vec(pf.normal())), nb(vec(pt.normal()));
+  const bool against = facing != in.value("flip", false);
+  gp_Trsf m = turn(pnt(pf.origin), na, against ? nb.Reversed() : nb);
+  auto shift = [&](const gp_Vec& v) {
+    gp_Trsf t;
+    t.SetTranslation(v);
+    m = t * m;
+  };
+  shift(gp_Vec(nb) * gp_Vec(pnt(pf.origin).Transformed(m), pnt(pt.origin)).Dot(gp_Vec(nb)));
+  json steps = json::array({"primary"});
+  bool turning = true;  // the turn about the primary normal is still free
+  std::optional<gp_Dir> slide;  // after the secondary: the one slide left
+  const std::string secondary = in.value("secondary", std::string("line"));
+  if (secondary == "line" && given("secondary_from_line") && given("secondary_to_line")) {
+    const gp_Ax1 from = ctx.axis(in["secondary_from_line"]), to = ctx.axis(in["secondary_to_line"]);
+    const gp_Vec d = flat(gp_Vec(from.Direction().Transformed(m)), nb);
+    gp_Vec e = flat(gp_Vec(to.Direction()), nb);
+    if (d.Magnitude() < 1e-6 || e.Magnitude() < 1e-6)
+      throw Error("the secondary line stands square to the primary plane: it cannot fix the turn; pick a line lying along the plane");
+    if (d.Dot(e) < 0) e.Reverse();  // a line along a line the nearer way round
+    gp_Trsf r;
+    r.SetRotation(gp_Ax1(from.Location().Transformed(m), nb), signed_angle(d, e, nb));
+    m = r * m;
+    const gp_Vec across = gp_Vec(nb).Crossed(e).Normalized();  // in the plane, square to the line
+    shift(across * gp_Vec(from.Location().Transformed(m), to.Location()).Dot(across));
+    turning = false;
+    slide = gp_Dir(e);
+    steps.push_back("secondary");
+  } else if (secondary == "plane" && given("secondary_from_plane") && given("secondary_to_plane")) {
+    const Frame sf = ctx.plane(in["secondary_from_plane"]), st = ctx.plane(in["secondary_to_plane"]);
+    const gp_Dir ks(vec(st.normal()));
+    const gp_Vec d = flat(gp_Vec(gp_Dir(vec(sf.normal())).Transformed(m)), nb);
+    gp_Vec e = flat(gp_Vec(ks), nb);
+    if (d.Magnitude() < 1e-6 || e.Magnitude() < 1e-6)
+      throw Error("the secondary plane lies along the primary one: it cannot fix the turn; pick a plane across it");
+    if (against) e.Reverse();  // faces put together face each other, as the primary's (Flip: flush)
+    gp_Trsf r;
+    r.SetRotation(gp_Ax1(pnt(sf.origin).Transformed(m), nb), signed_angle(d, e, nb));
+    m = r * m;
+    const gp_Vec u = e.Normalized();
+    const double reach = u.Dot(gp_Vec(ks));
+    if (std::fabs(reach) < 1e-6) throw Error("the secondary plane lies along the primary one: it cannot fix the turn; pick a plane across it");
+    shift(u * (gp_Vec(pnt(sf.origin).Transformed(m), pnt(st.origin)).Dot(gp_Vec(ks)) / reach));
+    turning = false;
+    slide = gp_Dir(gp_Vec(nb).Crossed(u));
+    steps.push_back("secondary");
+  }
+  const std::string tertiary = in.value("tertiary", std::string("point"));
+  if (slide && tertiary == "point" && given("tertiary_from_point") && given("tertiary_to_point")) {
+    const Points a = resolve_points(ctx, in["tertiary_from_point"]), b = resolve_points(ctx, in["tertiary_to_point"]);
+    if (a.at.empty() || b.at.empty()) throw Error("pick the tertiary points: one of the bodies and the one it goes onto");
+    shift(gp_Vec(*slide) * gp_Vec(a.at.front().Transformed(m), b.at.front()).Dot(gp_Vec(*slide)));
+    slide.reset();
+    steps.push_back("tertiary");
+  } else if (slide && tertiary == "plane" && given("tertiary_from_plane") && given("tertiary_to_plane")) {
+    const Frame tf = ctx.plane(in["tertiary_from_plane"]), tt = ctx.plane(in["tertiary_to_plane"]);
+    const gp_Vec k(vec(tt.normal()));
+    const double reach = gp_Vec(*slide).Dot(k);
+    if (std::fabs(reach) < 0.05) throw Error("the tertiary plane runs along the slide that is left: it cannot stop it; pick a plane across it");
+    shift(gp_Vec(*slide) * (gp_Vec(pnt(tf.origin).Transformed(m), pnt(tt.origin)).Dot(k) / reach));
+    slide.reset();
+    steps.push_back("tertiary");
+  }
+  if (report) {
+    json free = json::array();
+    auto dir = [](const gp_Dir& d) { return json::array({d.X(), d.Y(), d.Z()}); };
+    if (turning) {
+      const gp_Dir x = laid_on(gp_Dir(vec(pt.x)), nb), y = gp_Dir(gp_Vec(nb).Crossed(gp_Vec(x)));
+      free.push_back({{"slide", dir(x)}});
+      free.push_back({{"slide", dir(y)}});
+      free.push_back({{"turn", dir(nb)}});
+    } else if (slide) {
+      free.push_back({{"slide", dir(*slide)}});
+    }
+    (*report)["free"] = free;
+    (*report)["steps"] = steps;
+  }
+  return m;
+}
+
+gp_Trsf align_motion(const Ctx& ctx, const json& in, bool facing, json* report) {
+  if (in.value("from", std::string()) == "point_pairs") return pair_motion(ctx, in, report);
+  if (in.value("from", std::string()) == "sequence") return sequence_motion(ctx, in, facing, report);
   const AlignGeo from = align_geo(ctx, in, "from"), to = align_geo(ctx, in, "to");
   const std::string motion = in.value("motion", std::string("move_and_rotate"));
   if (motion != "move_and_rotate" && motion != "move" && motion != "rotate") throw Error("align: motion must be move_and_rotate, move or rotate");
   const bool rotating = motion != "move", moving = motion != "rotate", flip = in.value("flip", false);
+  // Frame onto frame (a scan's fitted axes onto XY): the From plane's origin onto the To plane's, its normal against it
+  // (flush with Flip, or always for a sketch) and its x along the To plane's x; Turn about it and Offset after that.
+  if (from.kind == AlignGeo::Plane && to.kind == AlignGeo::Plane && in.value("frame", false) && rotating && moving) {
+    const bool against = facing != flip;
+    const gp_Dir tn = against ? to.dir.Reversed() : to.dir;
+    const gp_Dir tx = laid_on(to.x, tn);
+    gp_Trsf placed;  // the From frame's axes onto (tx, tn) with the origin onto the To origin
+    placed.SetDisplacement(gp_Ax3(from.at, from.dir, laid_on(from.x, from.dir)), gp_Ax3(to.at, tn, tx));
+    gp_Trsf lifted, spun;
+    if (in.contains("offset")) lifted.SetTranslation(gp_Vec(to.dir) * ctx.length(in, "offset"));
+    if (in.contains("angle"))
+      if (const double a = ctx.angle(in, "angle"); std::fabs(a) > 1e-12) spun.SetRotation(gp_Ax1(to.at, to.dir), a);
+    return lifted * spun * placed;
+  }
   // The turn, about the From point: a line along the line (the nearer way round), a face against the face (facing it; flush
   // with Flip, or always for a sketch), a line into the plane, a plane through the line.
   gp_Trsf turned;
@@ -1806,7 +2234,15 @@ gp_Trsf align_motion(const Ctx& ctx, const json& in, bool facing) {
 TopoDS_Shape make_gear(const std::string& type, int z, double m, double alpha, double width, double bore, double rim, double backlash, double phase,
                        double rack_height);  // gear.cpp
 
+Out compute_cloud_feature(const Ctx& ctx, const std::string& kind, const json& in);  // cloud_features.cpp
+std::optional<Out> compute_mesh_feature(const Ctx& ctx, const std::string& kind, const json& in);  // mesh_features.cpp
+
+std::vector<std::string> feature_body_nodes(const Ctx& ctx, const json& refs) { return body_ids(ctx, refs); }
+std::vector<std::string> feature_placed_nodes(const Ctx& ctx, const json& refs) { return placed_nodes(ctx, refs); }
+
 Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
+  if (kind.rfind("cloud_", 0) == 0) return compute_cloud_feature(ctx, kind, in);
+  if (std::optional<Out> mesh = compute_mesh_feature(ctx, kind, in)) return std::move(*mesh);
   const FeatureSpec* spec = feature_spec(kind);
   if (!spec) throw Error("unknown feature kind: " + kind);
   Out out;
@@ -2058,23 +2494,39 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
       how.r2 = ctx.length(in, "distance2");
       if (how.r2 <= 0) throw Error("the distance must be positive");
     }
-    // The edges per body, in pick order, each with the reference it is now ("<body>/edge/N") for the errors.
+    // The edges per body, in pick order, each with the reference it is now ("<body>/edge/N") for the errors. A picked face
+    // stands for its sharp edges (index -1 until an error names it): not a seam, an edge with no second face, or one where
+    // the faces meet tangentially (the kernel cannot blend it); an edge picked twice, or on two picked faces, counts once.
     std::vector<std::pair<std::string, std::vector<std::pair<TopoDS_Shape, int>>>> groups;
     for (const ResolvedRef& ref : ctx.resolve_all(in.value("edges", json()))) {
-      if (ref.sub.ShapeType() != TopAbs_EDGE) throw Error("pick edges");
+      const TopAbs_ShapeEnum type = ref.sub.ShapeType();
+      if (type != TopAbs_EDGE && type != TopAbs_FACE) throw Error("pick edges or faces");
       auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == ref.node; });
       if (it == groups.end()) it = groups.insert(groups.end(), {ref.node, {}});
-      it->second.push_back({ref.sub, ref.index});
+      auto add = [&](const TopoDS_Shape& e, int index) {
+        // By the edge itself: the references and the faces' edges carry their placed body's location as separate objects.
+        if (std::none_of(it->second.begin(), it->second.end(), [&](const auto& p) { return p.first.TShape() == e.TShape(); })) it->second.push_back({e, index});
+      };
+      if (type == TopAbs_EDGE) {
+        add(ref.sub, ref.index);
+        continue;
+      }
+      const TopoDS_Shape body = ctx.node_shape(ref.node);
+      const auto sharp = sharp_edges_of(body, TopoDS::Face(same_in(body, ref.sub)));
+      if (sharp.empty()) throw Error("face " + std::to_string(ref.index) + " of body " + ref.node + " has no sharp edge to " + (isFillet ? "fillet" : "chamfer") +
+                                     " (its edges meet the faces next to it tangentially)");
+      for (const auto& e : sharp) add(e, -1);
     }
-    if (groups.empty()) throw Error("pick edges");
+    if (groups.empty()) throw Error("pick edges or faces");
     const std::string size = isFillet ? "R" + mm_text(r) : mm_text(r) + " mm" + (how.two ? " x " + mm_text(how.r2) + " mm" : std::string());
     for (const auto& [node, picked] : groups) {
       ctx.check_cancel();
       const TopoDS_Shape body = ctx.node_shape(node);
       std::vector<TopoDS_Edge> edges;
       for (const auto& p : picked) edges.push_back(TopoDS::Edge(same_in(body, p.first)));
-      auto name_of = [&](size_t i) { return std::to_string(picked[i].second); };
-      std::optional<TopoDS_Shape> result = blend_edges(body, edges, how);
+      auto name_of = [&](size_t i) { return std::to_string(picked[i].second >= 0 ? picked[i].second : subshape_index(body, edges[i])); };
+      std::vector<TopoDS_Edge> faulty;  // the picked edges' contours the kernel could not blend together
+      std::optional<TopoDS_Shape> result = blend_edges(body, edges, how, 1, nullptr, &faulty);
       // Together the blends can run into each other where one alone fits: one edge at a time on the last result.
       if (!result && edges.size() > 1) {
         result = blend_one_by_one(ctx, body, edges, how);
@@ -2088,6 +2540,12 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
             ctx.check_cancel();
             if (edges.size() == 1 || !blend_edges(body, {edges[i]}, how)) misfits.push_back(name_of(i));
           }
+        else {  // too many to try one by one: the picked edges on the contours the kernel said it could not blend
+          TopTools_IndexedMapOfShape bad;
+          for (const auto& e : faulty) bad.Add(e);
+          for (size_t i = 0; i < edges.size(); ++i)
+            if (bad.Contains(edges[i])) misfits.push_back(name_of(i));
+        }
         double fits = 0, misses = 1;  // a fraction of the size asked for
         for (int step = 0; step < 6; ++step) {
           ctx.check_cancel();
@@ -2148,10 +2606,25 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
         if (offset > 0) throw Error("an outside shell needs a face to remove");
         result = boolean(BoolOp::Cut, body, outward(inner));
       } else {
+        // The kernel's join intersects each offset face with its neighbours only. A face that comes within the thickness of
+        // one it does not touch (a pocket's wall near a rim fillet: the wall's offset grows into the fillet's) leaves it
+        // unable to close the inner skin, so it fails. Asked to intersect every offset face with every other, it closes it:
+        // slower, so only after the plain join failed, and kept only as a valid solid.
         BRepOffsetAPI_MakeThickSolid mk;
         mk.MakeThickSolidByJoin(body, remove, offset, 1e-4);
-        if (!mk.IsDone()) throw Error("the body cannot be shelled by that thickness");
-        result = mk.Shape();
+        if (mk.IsDone()) {
+          result = mk.Shape();
+        } else {
+          BRepOffsetAPI_MakeThickSolid all;
+          try {
+            all.MakeThickSolidByJoin(body, remove, offset, 1e-4, BRepOffset_Skin, Standard_True);
+          } catch (const Standard_Failure&) {
+          }
+          if (!all.IsDone() || !BRepCheck_Analyzer(all.Shape()).IsValid())
+            throw Error("the body cannot be shelled by that thickness: the kernel could not join the offset faces" + close_faces(body, std::fabs(t)) +
+                        "; try a smaller thickness, or shell before the cut that brings those faces together");
+          result = all.Shape();
+        }
       }
       const auto pieces = solids_of(result);
       if (pieces.empty()) throw Error("the shell is not a solid");
@@ -2226,25 +2699,6 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
     }
     return out;
   }
-  if (kind == "scale") {
-    const double k = ctx.number(in, "factor");
-    if (k <= 0) throw Error("the scale factor must be positive");
-    std::vector<std::string> ids;
-    const auto bodies = world_bodies(ctx, in.value("bodies", json()), &ids);
-    for (size_t i = 0; i < ids.size(); ++i) {
-      gp_Pnt about(0, 0, 0);
-      if (in.value("about", "origin") == "centre") {
-        GProp_GProps g;
-        BRepGProp::VolumeProperties(bodies[i], g);
-        about = g.CentreOfMass();
-      }
-      gp_Trsf t;
-      t.SetScale(about, k);
-      out.bodies.push_back({ids[i], moved(bodies[i], t)});
-    }
-    return out;
-  }
-
   // ---- combine
   if (kind == "combine") {
     const std::vector<std::string> targets = body_ids(ctx, in.value("target", json()));
@@ -2284,6 +2738,8 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
   }
   if (kind == "split") {
     const Frame frame = ctx.plane(in.value("plane", json()));
+    const std::string keep = in.value("keep", "both");
+    if (keep != "both" && keep != "above" && keep != "below") throw Error("split: keep must be both, above or below");
     std::vector<std::string> ids;
     const auto bodies = world_bodies(ctx, in.value("bodies", json()), &ids);
     bool any = false;
@@ -2303,6 +2759,20 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
       if (!split.IsDone() || split.HasErrors()) throw Error("the split failed");
       const auto pieces = solids_of(split.Shape());
       if (pieces.size() < 2) continue;
+      // Keep one side: the pieces whose middle lies on it (along the plane's normal), as one body.
+      if (keep != "both") {
+        const gp_Vec normal = vec(frame.normal());
+        std::vector<TopoDS_Shape> side;
+        for (const auto& p : pieces) {
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(p, g);
+          if ((gp_Vec(pnt(frame.origin), g.CentreOfMass()).Dot(normal) >= 0) == (keep == "above")) side.push_back(p);
+        }
+        if (side.empty()) continue;
+        any = true;
+        out.bodies.push_back({ids[i], bundle(side)});
+        continue;
+      }
       any = true;
       out.bodies.push_back({ids[i], pieces.front()});
       for (size_t k = 1; k < pieces.size(); ++k) out.bodies.push_back({"", pieces[k], ids[i]});
@@ -2314,7 +2784,7 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
   // ---- copies
   if (kind == "mirror" || kind == "pattern_rect" || kind == "pattern_circ" || kind == "pattern_points") {
     std::vector<std::string> ids;
-    const auto bodies = world_bodies(ctx, in.value("bodies", json()), &ids);
+    const auto bodies = world_bodies(ctx, in.value("bodies", json()), &ids, true);
     std::vector<gp_Trsf> places;
     if (kind == "mirror") {
       const Frame frame = ctx.plane(in.value("plane", json()));
@@ -2367,8 +2837,10 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
         places.push_back(t);
       }
     }
-    // Mirrored solids come out inside out: turn each one outward, keeping a body of several solids as one.
+    // Mirrored solids come out inside out: turn each one outward, keeping a body of several solids as one. A mesh's
+    // triangles are mapped (and turned round when mirrored: meshops::transform).
     auto copy = [](const TopoDS_Shape& body, const gp_Trsf& t) {
+      if (is_mesh_shape(body)) return meshops::transformed(body, gp_GTrsf(t));
       std::vector<TopoDS_Shape> solids;
       for (const auto& s : solids_of(moved(body, t))) solids.push_back(outward(s));
       return bundle(solids);
@@ -2382,6 +2854,8 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
         }
       return out;
     }
+    for (const auto& b : bodies)
+      if (is_mesh_shape(b)) throw Error("Copies of a mesh are new bodies: set Operation to New body, then Combine them");
     std::vector<TopoDS_Shape> copies;
     for (const auto& t : places)
       for (const auto& b : bodies) {
@@ -2392,7 +2866,7 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
     return out;
   }
   if (kind == "align") {
-    const gp_Trsf t = align_motion(ctx, in, true);
+    const gp_Trsf t = align_motion(ctx, in, true, &out.extra);
     for (const auto& id : placed_nodes(ctx, in.value("bodies", json()))) out.placed.push_back({id, t});
     if (out.placed.empty()) throw Error("pick the bodies or components to align");
     return out;
@@ -2432,7 +2906,7 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
         for (const auto& top : linked_tops(ctx.scene, id)) tops.push_back(top);
     }
     std::vector<TopoDS_Shape> bodies;
-    for (const auto& id : ids) bodies.push_back(ctx.node_shape(id));
+    for (const auto& id : ids) bodies.push_back(ctx.any_shape(id));  // meshes are copied too
     gp_Trsf t;
     t.SetTranslation(gp_Vec(ctx.length(in, "dx"), ctx.length(in, "dy"), ctx.length(in, "dz")));
     if (in.value("rotate", false)) {
@@ -2441,7 +2915,9 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
       t = t * r;
     }
     if (t.Form() == gp_Identity) throw Error("the move does nothing");
-    for (size_t i = 0; i < ids.size(); ++i) out.bodies.push_back({copying ? std::string() : ids[i], moved(bodies[i], t), copying ? ids[i] : std::string()});
+    for (size_t i = 0; i < ids.size(); ++i)
+      out.bodies.push_back({copying ? std::string() : ids[i], is_mesh_shape(bodies[i]) ? meshops::transformed(bodies[i], gp_GTrsf(t)) : moved(bodies[i], t),
+                            copying ? ids[i] : std::string()});
     for (const auto& top : tops) out.placed.push_back({top, t});
     return out;
   }
@@ -2461,10 +2937,17 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
     Frame f;
     if (mode == "three_points") {
       const Points p = resolve_points(ctx, in.value("points", json()));
-      if (p.at.size() != 3) throw Error("pick three points");
+      if (p.at.size() < 3) throw Error("pick three points or more");
       const gp_Vec a(p.at[0], p.at[1]), b(p.at[0], p.at[2]);
-      if (a.Crossed(b).Magnitude() < 1e-9) throw Error("the three points are on one line");
-      f = frame_from_ax3(gp_Ax3(p.at[0], gp_Dir(a.Crossed(b)), gp_Dir(a)));
+      if (p.at.size() == 3) {
+        if (a.Crossed(b).Magnitude() < 1e-9) throw Error("the three points are on one line");
+        f = frame_from_ax3(gp_Ax3(p.at[0], gp_Dir(a.Crossed(b)), gp_Dir(a)));
+      } else {  // more: the best fit (robust: a stray point is left out), facing as the first three turn
+        const scanfit::Plane fit = scanfit::fit_plane(p.at);
+        const gp_Vec x = a.Magnitude() > 1e-9 ? a : gp_Vec(fit.x);
+        f = plane_through(fit.origin, gp_Vec(fit.normal), &x);
+        out.extra["fit"] = fit.q.to_json();
+      }
     } else if (mode == "point_normal") {  // through a point, square to an edge, an axis or a face (TODO 10 B5)
       const Points p = resolve_points(ctx, in.value("point", json()));
       if (p.at.size() != 1) throw Error("pick the point the plane goes through");
@@ -2525,8 +3008,26 @@ Out compute_feature(const Ctx& ctx, const std::string& kind, const json& in) {
       a = ctx.axis(in.value("edge", json()));
     } else if (mode == "two_points") {
       const Points p = resolve_points(ctx, in.value("points", json()));
-      if (p.at.size() != 2 || p.at[0].Distance(p.at[1]) < 1e-9) throw Error("pick two different points");
-      a = gp_Ax1(p.at[0], gp_Dir(gp_Vec(p.at[0], p.at[1])));
+      if (p.at.size() < 2) throw Error("pick two points or more");
+      if (p.at.size() == 2) {
+        if (p.at[0].Distance(p.at[1]) < 1e-9) throw Error("pick two different points");
+        a = gp_Ax1(p.at[0], gp_Dir(gp_Vec(p.at[0], p.at[1])));
+      } else {  // more: the line that fits them best
+        const scanfit::Line fit = scanfit::fit_line(p.at);
+        a = gp_Ax1(fit.origin, fit.dir);
+        out.extra["fit"] = fit.q.to_json();
+      }
+    } else if (mode == "two_planes") {  // where two planes meet (fitted ones on a scan: its edge, which the scan blurs)
+      auto as_fit = [&](const char* key) {
+        const Frame f = ctx.plane(in.value(key, json()));
+        scanfit::Plane p;
+        p.origin = pnt(f.origin);
+        p.normal = gp_Dir(vec(f.normal()));
+        p.x = gp_Dir(vec(f.x));
+        return p;
+      };
+      const scanfit::Line l = scanfit::plane_intersection(as_fit("plane"), as_fit("plane2"));
+      a = gp_Ax1(l.origin, l.dir);
     } else {
       const Frame f = ctx.plane(in.value("plane", json()));
       const Points p = resolve_points(ctx, in.value("point", json()));
@@ -2594,9 +3095,7 @@ json handle_json(const std::string& input, const gp_Pnt& origin, const gp_Vec& a
 json feature_handles(const Document& doc, const Scene& scene, const std::string& kind, const json& in) {
   json handles = json::array();
   try {
-    std::vector<ParamDef> defs;
-    for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-    const ParamTable params(defs);  // as plan_ops evaluates them
+    const ParamTable params = scene_parameters(scene, {}, "mm");  // as plan_ops evaluates them, sketch dimensions too
     const std::map<std::string, TopoDS_Shape> fresh;
     const Ctx ctx{doc, params, scene, fresh, {}};
     auto first = [&](const char* input) {
@@ -2608,9 +3107,12 @@ json feature_handles(const Document& doc, const Scene& scene, const std::string&
       // On the first edge, half way along it, pointing out between its two faces: the way a bigger radius or distance eats
       // into them (the guide's arrow).
       const ResolvedRef r = first("edges");
-      if (r.sub.ShapeType() != TopAbs_EDGE) return handles;
+      if (r.sub.ShapeType() != TopAbs_EDGE && r.sub.ShapeType() != TopAbs_FACE) return handles;
       const TopoDS_Shape body = ctx.node_shape(r.node);
-      const TopoDS_Edge edge = TopoDS::Edge(same_in(body, r.sub));
+      TopoDS_Edge edge;
+      if (r.sub.ShapeType() == TopAbs_EDGE) edge = TopoDS::Edge(same_in(body, r.sub));
+      else if (const auto sharp = sharp_edges_of(body, TopoDS::Face(same_in(body, r.sub))); !sharp.empty()) edge = sharp.front();  // a face: its first edge taken
+      else return handles;
       TopTools_IndexedDataMapOfShapeListOfShape faces;
       TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, faces);
       if (!faces.Contains(edge)) return handles;
@@ -2677,9 +3179,7 @@ json feature_handles(const Document& doc, const Scene& scene, const std::string&
 }
 
 std::vector<json> derived_extrude_ops(const Document& doc, const Scene& scene, const json& inputs, const std::string& name, const std::string& component) {
-  std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  const ParamTable params(defs);
+  const ParamTable params = scene_parameters(scene, {}, "mm");
   const std::map<std::string, TopoDS_Shape> fresh;
   const Ctx ctx{doc, params, scene, fresh, {}};
   if (inputs.value("start", "profile") != "face" || inputs.value("start_shape", "follow_face") != "sketch_on_face") throw Error("the extrusion does not sketch on its start face");

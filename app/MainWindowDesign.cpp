@@ -42,7 +42,11 @@ void MainWindow::buildDesignActions() {
     QAction* a = addAction("design." + kind, i18n::t(QString::fromStdString(spec.label)), QString::fromStdString(spec.icon), key == kKeys.end() ? QKeySequence() : QKeySequence(key->second),
                            [this, kind] {
                              if (kind == "mesh_solid") meshToSolid();  // its own panel: the preview measured against the mesh
-                             else m_design->startFeature(kind);
+                             else if (kind == "cloud_crop") {  // its region is picked with Select points (CloudArea.cpp)
+                               if (QAction* region = action("cloud.region")) region->trigger();
+                             } else if (kind == "cloud_edit") {  // a mode of its own (CloudEditArea.cpp)
+                               if (QAction* edit = action("cloud.edit")) edit->trigger();
+                             } else m_design->startFeature(kind);
                            });
     a->setProperty("shortcutHint",i18n::t(QString::fromStdString(spec.hint)));
     shortcuts::updateTooltip(a);
@@ -93,6 +97,36 @@ void MainWindow::buildDesignActions() {
   });
   alignSketch->setProperty("shortcutHint", tr("Put the sketch's plane on a face or plane, a point of it on a point, or a line of it along a line; what is built on it follows."));
   shortcuts::updateTooltip(alignSketch);
+  // A scan (or any mesh body) stood on the main axes: Align with its candidate frames (a flat to XY, a wall to X), cycled
+  // in the panel (FitPick, design/fit_refs.cpp).
+  QAction* alignScan = addAction("design.alignScan", tr("Align scan to axes"), "align", QKeySequence(), [this] {
+    std::string body;
+    for (const auto& id : currentNodeIds())
+      if (const opad::Node* n = m_doc->node(id); n && n->kind == opad::Node::Kind::Body && (n->representation == "mesh" || n->representation == "points")) {
+        body = id;
+        break;
+      }
+    if (body.empty()) {
+      std::vector<std::string> meshes;
+      for (const auto& id : m_doc->scene.all_bodies())
+        if (const opad::Node* n = m_doc->node(id); n && (n->representation == "mesh" || n->representation == "points")) meshes.push_back(id);
+      if (meshes.size() == 1) body = meshes.front();
+    }
+    if (body.empty()) throw opad::UserHint("Select the mesh body or point cloud (a scan or an STL) to align first.", true);
+    if (requireEditable()) m_design->startAlignScan(body);
+  });
+  alignScan->setProperty("shortcutHint", tr("Stand a scan on XY: its base flat down, its outline's long side along X, centred; Next base and Next X offer the others."));
+  shortcuts::updateTooltip(alignScan);
+  // Lay flat (print prep): Align with a face of the picked bodies (a mesh's triangle gives its fitted flat) put face down on
+  // the bed, the XY plane; Drop to bed (a feature) then only moves it down.
+  QAction* layFlat = addAction("design.layFlat", tr("Lay flat"), "layFlat", QKeySequence(), [this] {
+    std::vector<std::string> bodies;
+    for (const auto& id : currentNodeIds())
+      if (const opad::Node* n = m_doc->node(id); n && (n->kind == opad::Node::Kind::Body || n->kind == opad::Node::Kind::Component)) bodies.push_back(id);
+    if (requireEditable()) m_design->startLayFlat(bodies);
+  });
+  layFlat->setProperty("shortcutHint", tr("Turn bodies so a face you click lies flat on the bed (the XY plane), facing down."));
+  shortcuts::updateTooltip(layFlat);
   addAction("sketch.cancel", tr("Cancel sketch"), "close", QKeySequence(), [this] { m_design->cancelSketch(); });
   addAction("sketch.node",tr("Spline node weights"),"spline",QKeySequence("Alt+W"),[this]{m_design->sketch()->editSplineNode();});
   addAction("sketch.openEnds",tr("Find open ends"),"point",QKeySequence("Alt+E"),[this]{m_design->sketch()->findOpenVertices();});

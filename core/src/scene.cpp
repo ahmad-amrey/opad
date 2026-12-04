@@ -6,6 +6,7 @@
 #include <set>
 #include <unordered_set>
 
+#include "opad/design/dimensions.hpp"
 #include "opad/design/expr.hpp"
 #include "opad/design/sketch.hpp"
 #include "opad/drawing/annotate.hpp"
@@ -462,6 +463,8 @@ struct SceneBuilder::Impl {
             continue;
           }
           set_key(it->second, key, id, "feature");
+          // A solid a mesh Boolean made into a mesh says so (older results have no field and keep theirs).
+          if (b.contains("representation") && b["representation"].is_string()) it->second.representation = b["representation"].get<std::string>();
           it->second.modified_by.push_back(id);
           continue;
         }
@@ -473,6 +476,7 @@ struct SceneBuilder::Impl {
         n.name = b.value("name", "Body");
         n.source_op = id;
         if (b.contains("transform")) n.local = Mat4::from_json(b["transform"]);
+        if (b.contains("representation") && b["representation"].is_string()) n.representation = b["representation"].get<std::string>();
         if (b.contains("color") && b["color"].is_array() && b["color"].size() == 3) {
           n.has_color = true;
           n.color = {b["color"][0].get<double>(), b["color"][1].get<double>(), b["color"][2].get<double>()};
@@ -919,9 +923,8 @@ struct SceneBuilder::Impl {
           parent.comments.push_back(json{{"id",reply.id},{"text",reply.text},{"by",reply.by},{"ts",reply.ts}});
     }
     std::erase_if(scene.annotations, [](const Annotation& a) { return !a.reply_to.empty(); });
-    std::vector<design::ParamDef> defs;
-    for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-    design::ParamTable table(defs);
+    // A parameter may name a sketch dimension (d1, d2...): their values as the sketches solved them.
+    const design::ParamTable table = design::scene_parameters(scene, {}, "mm");
     for (auto& p : scene.params) {
       try {
         if (table.find(p.name)->id != p.id) throw Error("another parameter is also called \"" + p.name + "\"");
@@ -1017,8 +1020,10 @@ Scene resolve(const Document& doc, const std::string& until) {
     if (!until.empty() && e.op->id == until) rolledBack = true;
     // Parameters are global (the engine evaluates every feature against all of them), so a rolled-back scene keeps
     // the later ones: editing a feature can use a parameter defined after it.
-    // How a node looks is view state, not a step of the model: shown on an earlier state too, where its target is.
-    if (rolledBack && e.op->type == "appearance") {
+    // How a node looks is view state, not a step of the model: shown on an earlier state too, where its target is. So is
+    // its name: a body is called what it was last named all its life (a rename is no timeline step), also while an
+    // earlier feature is edited.
+    if (rolledBack && (e.op->type == "appearance" || e.op->type == "rename")) {
       const std::string target = e.data().value("target", "");
       if (!b.scene().node(target) && !b.scene().sketch(target)) continue;
     } else if (rolledBack && e.op->type != "param") {

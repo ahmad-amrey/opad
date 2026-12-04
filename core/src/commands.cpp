@@ -19,12 +19,15 @@
 #include "opad/render.hpp"
 #include "opad/scene.hpp"
 #include "opad/design/feature.hpp"
+#include "opad/design/dimensions.hpp"
+#include "opad/checks.hpp"
 #include "opad/step_io.hpp"
 #include "opad/drawing_io.hpp"
 #include "opad/drawing/display.hpp"
 #include "opad/drawing/projection.hpp"
 #include "opad/drawing/sheet.hpp"
 #include "opad/kicad_pcb.hpp"
+#include "opad/point_cloud.hpp"
 #include "opad/sim/picture.hpp"
 
 namespace opad::commands {
@@ -33,6 +36,11 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
 void register_agent_commands(const std::function<void(const CommandInfo&, Handler)>& add);
 void register_sheet_commands(const std::function<void(const CommandInfo&, Handler)>& add);  // drawing/sheet_commands.cpp
 void register_sim_commands(const std::function<void(const CommandInfo&, Handler)>& add);    // sim/commands_sim.cpp
+}  // namespace opad::commands
+namespace opad::cloud {
+void register_cloud_commands(const std::function<void(const commands::CommandInfo&, commands::Handler)>& add);  // cloud/commands_cloud.cpp
+}  // namespace opad::cloud
+namespace opad::commands {
 
 namespace {
 
@@ -100,6 +108,17 @@ bool is_foreign_path(const std::filesystem::path& p) {
 
 }  // namespace
 
+json page_list(json items, const json& a) {
+  if (!a.contains("offset") && !a.contains("limit")) return items;
+  const size_t total = items.size();
+  const size_t offset = std::min(total, size_t(std::max(0, a.value("offset", 0))));
+  const size_t limit = a.contains("limit") ? size_t(std::max(1, a["limit"].get<int>())) : total;
+  const size_t end = std::min(total, offset + limit);
+  json page = json::array();
+  for (size_t i = offset; i < end; ++i) page.push_back(std::move(items[i]));
+  return {{"items", std::move(page)}, {"total", total}, {"offset", offset}, {"next_offset", end < total ? json(end) : json(nullptr)}};
+}
+
 // The screenshot options render and viewport_image share (TODO 10 B9), all off unless asked for.
 void apply_picture_options(RenderOptions& o, const json& a) {
   o.edge_lines = a.value("edge_lines", false);
@@ -117,6 +136,13 @@ void apply_picture_options(RenderOptions& o, const json& a) {
     o.views.push_back(v);
   }
   if (o.views.size() > 9) throw Error("at most 9 views in one image");
+  o.cloud_color = a.value("cloud_color", std::string());
+  if (o.cloud_color == "own") o.cloud_color.clear();
+  if (!o.cloud_color.empty() && o.cloud_color != "height") throw Error("cloud_color is own or height");
+  if (a.contains("height_plane") && !a["height_plane"].is_null()) {
+    if (o.cloud_color.empty()) o.cloud_color = "height";
+    o.height_plane = a["height_plane"];
+  }
 }
 
 namespace {
@@ -274,6 +300,8 @@ void register_builtins() {
   reg("version", "OPAD version", json::object(), false, [](Document*, const json&) {
     json j;
     j["version"] = version_string();
+    j["build"] = build_number();
+    j["commit"] = build_commit();
     j["format"] = kFormatVersion;
     return j;
   });
@@ -298,9 +326,11 @@ void register_builtins() {
   reg("info", "Header, units, op count, bodies, bounding box", {{"doc", "path - .opad or .step"}}, false,
       [](Document* d, const json&) { return document_info(need(d), resolve(need(d))); });
 
-  reg("ops", "The op log, optionally filtered",
+  reg("ops", "The op log, optionally filtered; offset/limit page it",
       {{"doc", "path"}, {"type", "string|array - op types to include"}, {"since", "uuid - only ops after this op"},
-       {"live_only", "bool - drop tombstoned ops"}, {"target", "uuid - only ops touching this node/op"}},
+       {"live_only", "bool - drop tombstoned ops"}, {"target", "uuid - only ops touching this node/op"},
+       {"offset", "int - first op of the page (default 0)"}, {"limit", "int - ops per page (default all)"},
+       {"detail", {{"type", "string"}, {"enum", {"full", "compact"}}, {"description", "compact: id, op, name, target, state"}}}},
       false, [](Document* d, const json& a) {
         Document& doc = need(d);
         Scene s = resolve(doc);
@@ -321,11 +351,18 @@ void register_builtins() {
             if (!hit && o.type == "import") hit = o.data.dump().find(target) != std::string::npos;
             if (!hit) continue;
           }
+          if (a.value("detail", "full") == "compact") {
+            json j = {{"id", o.id}, {"op", o.type}, {"state", deleted ? "deleted" : "live"}};
+            if (const auto name = o.data.find("name"); name != o.data.end() && name->is_string()) j["name"] = *name;
+            if (const auto t = o.data.find("target"); t != o.data.end() && t->is_string()) j["target"] = *t;
+            out.push_back(std::move(j));
+            continue;
+          }
           json j = o.data;
           if (deleted) j["deleted"] = true;
           out.push_back(j);
         }
-        return out;
+        return page_list(std::move(out), a);
       });
 
   // Paged (an agent's reply stays small on a 76-part board): node lists that component's children instead of the roots,
@@ -499,14 +536,15 @@ void register_builtins() {
         return j;
       });
 
-  reg("import", "Import STEP, IGES, Parasolid (X_T, X_B), BREP, STL, 3MF, OBJ, PLY, glTF, VRML, DXF, DWG (converter), SVG, a KiCad board or a picture into the document",
-      {{"doc", "path"}, {"file", "path - .step/.iges/.x_t/.x_b/.brep/.stl/.3mf/.obj/.ply/.gltf/.glb/.wrl/.dxf/.dwg/.svg/.kicad_pcb/.png/.jpg"}, {"by", "string"}, {"parent", "uuid - component to import under"}, {"heal", "bool - default true"},
+  reg("import", "Import STEP, IGES, Parasolid (X_T, X_B), BREP, STL, 3MF, OBJ, PLY, glTF, VRML, DXF, DWG (converter), SVG, a KiCad board, a picture or a point cloud (PLY without faces, XYZ, PTS, CSV, E57, LAS) into the document",
+      {{"doc", "path"}, {"file", "path - .step/.iges/.x_t/.x_b/.brep/.stl/.3mf/.obj/.ply/.gltf/.glb/.wrl/.dxf/.dwg/.svg/.kicad_pcb/.png/.jpg/.xyz/.pts/.csv/.e57/.las"}, {"by", "string"}, {"parent", "uuid - component to import under"}, {"heal", "bool - default true"},
        {"placement", "[16] - drawings and boards: where the file's XY plane and origin go (row-major 4x4, mm)"}, {"plane", "object - drawings: place on this plane instead, {\"base\":\"xz\"} or {\"face\":ref}, its origin at the plane's"},
        {"center", "bool - drawings: centre the drawing on its origin (default false)"},
        {"width", "number - pictures: mm"},
        {"model_dirs", "string|array - KiCad: model folders"}, {"components", "bool - KiCad: models (default true)"}, {"dnp", "bool - KiCad: do-not-populate parts"},
        {"vias", "bool - KiCad (default false)"}, {"placeholder_height", "number - KiCad: missing-model box, mm"}, {"origin", "auto|center|page - KiCad"},
        {"kicad_cli", "string|array - KiCad: via kicad-cli, adding tracks,pads,silkscreen or none"},
+       {"scale", "number - point clouds: mm per file unit (default: E57 and LAS metres, the rest mm)"}, {"up", "z|y - point clouds: the file's up axis (default z)"},
        {"link", "bool - link the file (read from it on open, never stored; see asset)"}},
       true, [](Document* d, const json& a) {
         ImportOptions o;
@@ -514,6 +552,8 @@ void register_builtins() {
         o.parent = a.value("parent", "");
         o.heal = a.value("heal", true);
         o.kicad = kicad_options(a);
+        o.cloud_scale = a.value("scale", 0.0);
+        o.up_axis = a.value("up", std::string());
         if (a.contains("placement")) o.placement = Mat4::from_json(a["placement"]);
         if (a.contains("plane")) {  // resolved now, stored as the placement: replay never needs the plane again
           const Frame f = design::resolve_plane(need(d), resolve(need(d)), a["plane"]);
@@ -586,9 +626,13 @@ void register_builtins() {
         return import_brep(need(d), text, a.value("name", "Body"), o).to_json();
       });
 
-  reg("export", "Export selected objects (or everything) to step|obj|stl|glb|dxf|svg|dwg|pdf|png or a plugin format (2D of solids: a hidden-line view)",
-      {{"doc", "path"}, {"format", "step|obj|stl|glb|dxf|svg|dwg|pdf|png|..."}, {"out", "path"}, {"select", "array|csv - node uuids"}, {"schema", "AP214|AP242"},
+  reg("export", "Export selected objects (or everything) to step|obj|stl|3mf|ply|glb|dxf|svg|dwg|pdf|png, point clouds to ply|xyz|pts|csv|e57, or a plugin format (2D of solids: a hidden-line view; meshes: print placement)",
+      {{"doc", "path"}, {"format", "step|obj|stl|3mf|glb|dxf|svg|dwg|pdf|png|ply|xyz|pts|csv|e57|..."}, {"out", "path"}, {"select", "array|csv - node uuids"}, {"schema", "AP214|AP242"},
        {"tolerance", "number - mesh deflection mm"}, {"ascii", "bool - STL text"}, {"per_body", "bool - STL one file per body"}, {"mtl", "bool - OBJ materials"},
+       {"build_direction", "string - meshes: up from the bed, as validate print takes it; turned to +Z"},
+       {"bed_face", "object - meshes: a face ref laid on the bed"},
+       {"drop_to_bed", "bool - meshes: min Z = 0 (default on when turned)"},
+       {"center_xy", "bool - meshes: centre at X = Y = 0"},
        {"view", "2D: front|top|iso|..."}, {"dir", "[x,y,z]"}, {"up", "[x,y,z]"}, {"hidden", "bool"}, {"tangent", "bool"}, {"decimals", "int"}, {"dpi", "int - PNG"}, {"sheet", "uuid|name|drawing:<name> - 2D: a sheet, or a drawing's"}, {"issue", "string - with sheet: as issued"}},
       false, [](Document* d, const json& a) {
         Document& doc = need(d);
@@ -596,11 +640,13 @@ void register_builtins() {
         return export_document(doc, resolve(doc), a);
       });
 
-  reg("render", "Headless screenshot (PNG). views puts several fitted views in one labelled grid; edge_lines draws the model's edges; highlight tints faces and edges; shading smooth uses vertex normals",
+  reg("render", "Headless screenshot (PNG). views puts several fitted views in one labelled grid; edge_lines draws the model's edges; highlight tints faces and edges; shading smooth uses vertex normals; point clouds are drawn as points (cloud_color height: by height above a plane)",
       {{"doc", "path"}, {"out", "path - .png"}, {"view", "iso|top|bottom|front|back|left|right"}, {"camera", "object - {eye,target,up,projection,scale}"},
        {"width", "int"}, {"height", "int"}, {"select", "array|csv - node uuids"}, {"edges", "bool - silhouette outlines (default true)"}, {"background", "[r,g,b] 0..1"}, {"tolerance", "number"},
        {"views", "array|csv - e.g. iso,front,top,right: one labelled grid"}, {"edge_lines", "bool - the model's edges as lines"}, {"highlight", "array - face/edge references to tint"},
-       {"shading", "flat|smooth"}, {"explode", "uuid|object - an exploded view: a view op id or an explode spec"},
+       {"shading", "flat|smooth"}, {"cloud_color", "own|height - point clouds in their own colours, or by height above a plane"},
+       {"height_plane", "object - a plane input the heights are measured from (default: each cloud's own dominant plane)"},
+       {"explode", "uuid|object - an exploded view: a view op id or an explode spec"},
        {"joints", "object - {joint: value}: the mechanism there"}, {"study", "object - {id, t | frame | mode, field (von_mises | displacement | failure_index | temperature | air_speed), streamlines, hide, ghost (body ids: left out, see-through), scale, max}: a study's frame or result map"}},
       false, [](Document* d, const json& a) {
         Document& doc = need(d);
@@ -1059,6 +1105,10 @@ void register_builtins() {
     r.infos.push_back(info);
     r.handlers[info.name] = std::move(h);
   });
+  cloud::register_cloud_commands([&](const CommandInfo& info, Handler h) {
+    r.infos.push_back(info);
+    r.handlers[info.name] = std::move(h);
+  });
 }
 
 }  // namespace
@@ -1124,6 +1174,9 @@ json run(const std::string& name, const json& args, Document* live) {
         load_assets(loaded, o);
       }
       save_after = info.mutates && args.value("save", true);
+      // A file from before document-wide dimension names is numbered as it is first changed: its own step, before the
+      // command's, so the command already sees (and an agent may name) d1, d2...
+      if (info.mutates) design::migrate_dimension_numbers(loaded);
     }
     doc = &loaded;
   }
@@ -1186,14 +1239,36 @@ json export_document(const Document& doc, const Scene& scene, const json& a, con
   o.sheet = a.value("sheet", "");
   o.issue = a.value("issue", "");
   o.progress = progress;
+  // Print placement (mesh formats): up from the bed as validate print takes build_direction, or a face to lie on the bed.
+  if (a.contains("build_direction") && a.contains("bed_face")) throw Error("export: give build_direction or bed_face, not both");
+  if (a.contains("build_direction")) o.print_up = parse_build_direction(a["build_direction"]);
+  if (a.contains("bed_face")) {
+    const json& f = a["bed_face"];
+    const Vec3 n = face_outward_normal(doc, scene, Ref::from_json(f.is_object() && f.contains("ref") ? f["ref"] : f));  // a reference token too
+    o.print_up = {-n[0], -n[1], -n[2]};
+  }
+  const bool oriented = a.contains("build_direction") || a.contains("bed_face");
+  o.drop_to_bed = a.value("drop_to_bed", oriented);
+  o.center_xy = a.value("center_xy", false);
   const std::string out = a.value("out", "");
   if (out.empty()) throw Error("export: \"out\" path required");
+  // PLY is a point cloud's format and a mesh's: the clouds in the selection (or the document) when there are any.
+  if (fmt == "ply") {
+    bool clouds = false;
+    std::vector<std::string> bodies = o.select.empty() ? scene.all_bodies() : std::vector<std::string>{};
+    for (const auto& id : o.select)
+      if (scene.node(id))
+        for (const auto& b : scene.bodies_under(id)) bodies.push_back(b);
+    for (const auto& id : bodies) clouds = clouds || (scene.node(id) && scene.node(id)->representation == "points");
+    if (!clouds) return export_selection(doc, scene, path_from_utf8(out), o).to_json();
+  }
+  if (fmt == "ply" || fmt == "xyz" || fmt == "pts" || fmt == "csv" || fmt == "e57") return cloud::export_points(doc, scene, path_from_utf8(out), o.select);
   if (fmt == "svg" || fmt == "dxf" || fmt == "dwg" || fmt == "pdf" || fmt == "png") return export_drawing(doc, scene, path_from_utf8(out), o).to_json();
   return export_selection(doc, scene, path_from_utf8(out), o).to_json();
 }
 
 std::vector<std::string> exporter_formats() {
-  std::vector<std::string> out = {"step", "obj", "stl", "glb", "dxf", "svg", "dwg"};
+  std::vector<std::string> out = {"step", "obj", "stl", "3mf", "ply", "glb", "dxf", "svg", "dwg", "xyz", "pts", "csv", "e57"};
   if (drawing::can_paint()) out.insert(out.end(), {"pdf", "png"});
   auto& r = registry();
   std::lock_guard<std::recursive_mutex> lock(r.mu);

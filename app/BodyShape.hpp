@@ -5,17 +5,26 @@
 #include <AIS_Shape.hxx>
 #include "opad/util.hpp"
 #include "opad/mesh.hpp"
+#include "opad/point_cloud.hpp"
+
+namespace opad::cloud {
+struct Edit;
+}
+#include <atomic>
 #include <Bnd_Box.hxx>
 #include <Graphic3d_ArrayOfSegments.hxx>
 #include <Graphic3d_ArrayOfTriangles.hxx>
 #include <Graphic3d_ArrayOfPoints.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
+#include <Prs3d_LineAspect.hxx>
 #include <Quantity_Color.hxx>
 #include <StdSelect_BRepOwner.hxx>
 #include <Select3D_SensitiveEntity.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <memory>
 #include <map>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 // How SubHighlight draws a selection (UI-38, app/Highlight.hpp in OCCT terms): a tint over the faces, the edges' core
@@ -42,6 +51,9 @@ struct BodyPrs {
   // wireframe of a meshed body (UI-48).
   Handle(Graphic3d_ArrayOfSegments) freeEdges;
   Handle(Graphic3d_ArrayOfPoints) loosePoints;
+  // A line-only body drawn in two line types (a sketch: its construction curves dashed): set, these two are drawn in place
+  // of `boundaries`, the second in BodyShape::dashedAspect; `boundaries` keeps every line for the hover and the glows.
+  Handle(Graphic3d_ArrayOfSegments) solidLines, dashedLines;
   struct Circle {
     TopoDS_Shape edge;
     gp_Pnt center;
@@ -64,6 +76,17 @@ struct BodyPrs {
   // 0.5-1 s for 100,000 edges, and the stock Vertex filter of a DWG's text layer took 0.9 s a layer.
   std::vector<Handle(Select3D_SensitiveEntity)> edgeGroups, vertexGroups;
   std::vector<TopoDS_Shape> edgeShapes, vertexShapes;
+  // A mesh body's Face, Edge and Vertex filters (a scan, an STL): one BVH over its triangulations as stored, its picks taken
+  // in Matches (MeshPickSet in BodyShape.cpp), where OCCT's way made a sensitive and an owner per triangle, per triangle
+  // side or per node on the UI thread: a 3.3M-triangle scan's Edge filter froze the window for 217 s. Index 0 face, 1 edge,
+  // 2 vertex, each a group for GroupSensitive (null: not a mesh). meshCounts: its triangles, sides and nodes.
+  Handle(Select3D_SensitiveEntity) meshGroups[3];
+  int meshCounts[3] = {0, 0, 0};
+  void buildMeshPick(const TopoDS_Shape& mesh);  // worker
+  // Where a big body's build went, and a mesh box selection cut short: set by the app while tracing (thread-safe), null
+  // otherwise (the headless tests build bodies without Qt).
+  static void (*log)(const std::string& line);
+  bool meshPicked() const { return !meshGroups[0].IsNull() || !meshGroups[2].IsNull(); }  // a cloud has points only
   void buildEdgeGroups(const TopTools_IndexedMapOfShape& edges, const Bnd_Box& box);        // worker: edgeGroups and edgeShapes
   void buildVertexGroups(const TopTools_IndexedMapOfShape& vertices, const Bnd_Box& box);  // worker: vertexGroups and vertexShapes
   bool closed = false;                           // closed solid: back faces can be culled
@@ -104,6 +127,34 @@ struct BodyPrs {
   // base mesh, whose own triangulation is the shape's.
   std::vector<std::pair<int, int>> faceTriangles;
   std::vector<std::shared_ptr<const std::vector<gp_Pnt>>> edgeLines;
+  // A point cloud (opad/point_cloud.hpp; build() makes these for a cloud shape, nothing else): its points in the body's own
+  // frame (positions and attributes, every one: picking, regions and slices read them), the drawn array (every point, or a
+  // uniform sample of `cloudBudget` of a bigger cloud: a cloud of tens of millions is drawn whole only zoomed in, where the
+  // view's refinement draws the visible part at full density), and the typical spacing (the drawn point size follows it).
+  // Picking is one BVH over runs of nearby points (CloudPickSet in BodyShape.cpp): the whole body (mode 0) and its points
+  // as vertices (meshGroups[2], ordinal = point index), never an owner per point.
+  std::shared_ptr<const opad::cloud::Points> cloudData;
+  Handle(Graphic3d_ArrayOfPoints) cloudPoints;
+  size_t cloudDrawn = 0;
+  int cloudMode = 0;  // the colour mode the drawn array was made in
+  std::shared_ptr<const std::vector<uint32_t>> cloudOverlay;  // the colour overlay it was made with (Viewport::setCloudColours)
+  std::shared_ptr<const std::vector<uint32_t>> cloudOnly;  // the points it draws (a zoomed-in part), null: a sample of all
+  std::shared_ptr<const opad::cloud::Edit> cloudEdit;      // the working edit it was drawn with (Viewport::setCloudEdit)
+  double cloudSpacing = 0;
+  bool isCloud() const { return cloudData != nullptr; }
+  // How clouds are coloured (view/cloudColor): 0 automatic (the scan's colours, else shaded by the normals, else the body's
+  // colour), 1 colours, 2 normals, 3 the scalar (intensity, deviation) on a ramp, 4 the body's colour.
+  static std::atomic<int> cloudColorMode;
+  static size_t cloudBudget;  // points drawn of a whole cloud (8 million)
+  // Worker: the drawn array of a cloud: `only` (null: all) in the given colour mode, at most `budget` of them sampled evenly.
+  static std::shared_ptr<BodyPrs> buildCloud(const TopoDS_Shape& cloud, const Bnd_Box& box, bool drawingOnly);  // worker
+  // `overrides` (optional; one 0xAARRGGBB per point by ordinal, as Viewport::setCloudColours takes them): a point's colour
+  // when its alpha is not 0, else its colour in the mode; `own` the body's colour where the mode gives none. `edit`
+  // (optional, opad/cloud_edit.hpp): the points as an edit left them, moved ones where they went, deleted ones left out and
+  // added ones drawn after the sample (`only` may name added ordinals too).
+  static Handle(Graphic3d_ArrayOfPoints) cloudArray(const opad::cloud::Points& points, const std::vector<uint32_t>* only, int mode, size_t budget,
+                                                    size_t* drawn = nullptr, const std::vector<uint32_t>* overrides = nullptr,
+                                                    const std::array<double, 3>* own = nullptr, const opad::cloud::Edit* edit = nullptr);
   void indexSubShapes(const TopoDS_Shape& meshed);  // worker, after build() from the same meshed shape
   bool indexed() const { return !faceTriangles.empty(); }
   void faceTrianglesOf(int ordinal, std::vector<gp_Pnt>& out) const;  // its triangles' corners, three a triangle
@@ -145,6 +196,12 @@ class BodyShape : public AIS_Shape {
   Handle(SubShapeOwner) groupOwner(TopAbs_ShapeEnum type, int index);
   bool groupedEdges() const { return m_prs && !m_prs->edgeGroups.empty(); }
   bool groupedVertices() const { return m_prs && !m_prs->vertexGroups.empty(); }
+  bool meshPicked() const { return m_prs && m_prs->meshPicked(); }  // its faces, edges and vertices picked through BodyPrs::meshGroups
+  // Sub-shapes of this type found through groups (big drawing layers, meshes): their owners come from groupOwner.
+  bool grouped(TopAbs_ShapeEnum type) const {
+    return meshPicked() ? type == TopAbs_FACE || type == TopAbs_EDGE || type == TopAbs_VERTEX
+                        : (type == TopAbs_EDGE && groupedEdges()) || (type == TopAbs_VERTEX && groupedVertices());
+  }
 
  public:
   bool setRayBias(double offset) { if (offset==m_rayBias) return false; m_rayBias=offset; m_rayTriangles.clear(); SetToUpdate(); return true; }
@@ -164,12 +221,19 @@ class BodyShape : public AIS_Shape {
   // (OCCT's silhouette), under the edges. True when that changes the shaded presentation (the caller has it computed again).
   bool setHiddenLine(bool on, const Quantity_Color& face, const Quantity_Color& edge);
   bool hiddenLine() const { return m_hiddenLine; }
+  // A point cloud's points drawn this many pixels wide (Viewport: from its spacing and the zoom); true when it changed.
+  bool setPointSize(float pixels);
+  float pointSize() const;  // the drawn points' width in pixels (1 before setPointSize)
   static int stockWireframes();  // wireframes OCCT computed from the shape on the UI thread so far (benches: none for meshed bodies)
   // The face colours of a body drawn without worker arrays (placed through a non-rigid transform: OCCT's own shaded path).
   void setFaceColors(std::shared_ptr<const opad::FaceColors> colors) { m_faceColors = std::move(colors); SetToUpdate(); }
   // Face colours are drawn through copies of the fill aspect, which SetTransparency and SynchronizeAspects never reach: they
   // take the body's look again here (its opacity; a ghost's colour too, `uniform`), before SynchronizeAspects (applyLook).
   void syncPainted(bool uniform);
+  // The line aspect BodyPrs::dashedLines are drawn in (made from the wire aspect, dashed, the first time it is asked for):
+  // recoloured in place with the wire aspect, then SynchronizeAspects.
+  const Handle(Prs3d_LineAspect)& dashedAspect();
+  const Handle(Prs3d_LineAspect)& dashedAspectMade() const { return m_dashed; }  // null until dashedAspect() made it
  protected:
   void Compute(const Handle(PrsMgr_PresentationManager)& mgr, const Handle(Prs3d_Presentation)& prs, const Standard_Integer mode) override;
   // Sub-shape modes: the stock owners are swapped for SubShapeOwner. The Edge and Vertex modes also hold the body's
@@ -183,11 +247,13 @@ class BodyShape : public AIS_Shape {
   std::vector<std::pair<Handle(Graphic3d_AspectFillArea3d), Quantity_Color>> m_painted;  // each face colour's aspect as drawn
   bool m_uniform = false;
   Handle(Graphic3d_AspectFillArea3d) paintedAspect(const Quantity_Color& color);
+  Handle(Prs3d_LineAspect) m_dashed;
   double m_rayBias=0;
   bool m_hiddenLine=false;
   Quantity_Color m_hiddenFace, m_hiddenEdge;
   std::map<const Graphic3d_ArrayOfTriangles*, Handle(Graphic3d_ArrayOfTriangles)> m_rayTriangles;  // drawn array -> its biased copy
   std::vector<Handle(SubShapeOwner)> m_edgeOwners, m_vertexOwners;  // by ordinal, as picked (grouped edges, vertices only)
+  std::unordered_map<int, Handle(SubShapeOwner)> m_meshOwners[3];     // a mesh's faces, edges and vertices, as picked
 };
 
 // One group of a big drawing layer's edges or vertices in the Edge or Vertex filter of one body (UI-42): the worker's

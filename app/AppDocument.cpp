@@ -4,6 +4,7 @@
 #include "opad/kicad_pcb.hpp"
 #include "opad/geometry.hpp"
 #include "opad/drawing_io.hpp"
+#include "opad/design/dimensions.hpp"
 #include "Jobs.hpp"
 
 #include <QDir>
@@ -237,6 +238,7 @@ void AppDocument::startOpen(const QString& path, bool asked) {
     const DiskStat stat = external ? DiskStat{} : statFile(path);  // before reading: a change meanwhile is noticed later
     const bool locked = !external && (asked || !QFileInfo(path).isWritable());  // read-only: asked for, or write-protected
     std::shared_ptr<const opad::Manifest> manifest;
+    std::shared_ptr<opad::design::Plan> numbering;  // a file from before document-wide dimension names: numbered once
     double readMs = 0;
     try {
       if (external) {
@@ -260,6 +262,13 @@ void AppDocument::startOpen(const QString& path, bool asked) {
           for (const auto& s : opad::load_assets(*result, assets)) report["assets"].push_back(s.to_json());
         }
       }
+      // Sketch dimensions of a file from before document-wide names get their numbers as one step (planned here, committed
+      // with the open), unless the file is only read: a read-only copy keeps the sketches' own d<id> names until saved as.
+      if (!external && !locked && !*cancel && opad::design::has_unnumbered_dimensions(*result)) try {
+        numbering = std::make_shared<opad::design::Plan>(opad::design::plan_ops(*result, opad::design::number_legacy_dimensions(*result), false));
+      } catch (const std::exception& e) {
+        warnings.append(QString::fromUtf8(e.what()));
+      }
       // Parse the bodies here rather than on the UI thread when they are first displayed.
       if (!*cancel) opad::warm_shape_cache(*result, [&](size_t i, size_t n) { return o.progress(n ? double(i) / double(n) : 1.0, "preparing"); });
       if (*cancel) error = QStringLiteral("cancelled");
@@ -269,7 +278,7 @@ void AppDocument::startOpen(const QString& path, bool asked) {
       error = QString::fromUtf8(e.what());
     }
     if (!*alive || current->load() != token) return;  // dropped: freed here, off the UI thread
-    QMetaObject::invokeMethod(this, [this, result, error, path, external, viewer, warnings, token, current, slowRead, readMs, o, report, stat, manifest, locked] {
+    QMetaObject::invokeMethod(this, [this, result, error, path, external, viewer, warnings, token, current, slowRead, readMs, o, report, stat, manifest, locked, numbering] {
       if (current->load() != token) return;
       loading = false;
       lastLoad = report;
@@ -297,7 +306,7 @@ void AppDocument::startOpen(const QString& path, bool asked) {
       if (external && !viewer) m_savedIds.clear();  // imported for editing: not saved as an OPAD document yet
       if (external) setDisk({}, {}, {});
       else setDisk(QFileInfo(path).absoluteFilePath(), stat, manifest);
-      refresh();
+      refresh("open");
       emit pathChanged();
       if (viewer) emit message(tr("Viewing %1 (read-only)").arg(QFileInfo(path).fileName()));
       else if (external) emit message(tr("Imported %1 into a new document").arg(QFileInfo(path).fileName()));
@@ -305,6 +314,12 @@ void AppDocument::startOpen(const QString& path, bool asked) {
       else emit message(tr("Opened %1").arg(path));
       if(!warnings.isEmpty()) emit message(warnings.join("; "));
       if (const QString linked = assetSummary(assetStates); !linked.isEmpty()) emit message(linked);
+      if (numbering) try {  // one undoable step: undo gives the file back as it was read
+        commitPlan(std::move(*numbering), tr("Dimension names"));
+        emit message(tr("Sketch dimensions were given document-wide names (d1, d2...): save to keep them"));
+      } catch (const std::exception& e) {
+        emit message(QString::fromUtf8(e.what()));  // the core's words (this file links without the translations)
+      }
       emit loadFinished(true, {});
     }, Qt::QueuedConnection);
   });
@@ -382,7 +397,7 @@ void AppDocument::startImport(const QString& path, const QString& parent, const 
                                // where: the file the user chose stays trusted (AssetMonitor::options), even outside a saved
                                // document's project (a board linked from another folder showed "not read" at once)
                                {"file", QFileInfo(path).absoluteFilePath().toStdString()}});
-      refresh();
+      refresh("import");
       emit undoChanged();
       if (!error.isEmpty()) {
         emit loadFinished(false, error);
@@ -413,7 +428,7 @@ void AppDocument::newDocument() {
   clearHistory();
   markSaved();
   setDisk({}, {}, {});
-  refresh();
+  refresh("new");
   emit pathChanged();
   emit newDocumentCreated();
 }
@@ -440,7 +455,7 @@ void AppDocument::closeDocument() {
   clearHistory();
   markSaved();
   setDisk({}, {}, {});
-  refresh();
+  refresh("close");
   emit pathChanged();
 }
 
@@ -473,7 +488,7 @@ void AppDocument::open(const QString& path) {
   if (ext != "opad") m_savedIds.clear();
   if (ext != "opad") setDisk({}, {}, {});
   else setDisk(QFileInfo(path).absoluteFilePath(), stat, std::make_shared<opad::Manifest>(opad::Manifest::of(doc)));
-  refresh();
+  refresh("open");
   emit pathChanged();
 }
 
@@ -507,6 +522,9 @@ bool AppDocument::save(bool overwriteDisk) {
     emit saveBlocked(true);
     return false;
   }
+  // Linked files recorded by an absolute path that their relative one finds (an older build's) are saved relative from now
+  // on, as one undo step, as Save As does (asset_path_edits): Document::save would append them past the undo stack.
+  followAssetPaths(path());
   doc.save();
   markSaved();
   wroteDisk();
@@ -519,6 +537,7 @@ bool AppDocument::save(bool overwriteDisk) {
 bool AppDocument::followAssetPaths(const QString& destination) {
   const std::filesystem::path folder(QFileInfo(destination).absolutePath().toStdU16String());
   bool stepped=false;
+  opad::rebase_asset_paths(doc,folder);  // linked files not saved yet, first: the edits below are written from the destination
   if(auto edits=opad::asset_path_edits(doc,folder);!edits.empty()) {  // saved elsewhere: the linked files' saved paths follow, one undo step
     opad::design::Plan moved;moved.ops=std::move(edits);
     const bool locked=readOnly;  // a read-only document's copy: the copy's paths follow too (it is this session's file once saved)
@@ -527,7 +546,6 @@ bool AppDocument::followAssetPaths(const QString& destination) {
     readOnly=locked;
     stepped=true;
   }
-  opad::rebase_asset_paths(doc,folder);  // linked files not saved yet
   return stepped;
 }
 
@@ -538,7 +556,7 @@ void AppDocument::dropFollowedPaths() {
   const size_t count=m_undo.back().count;
   m_undo.pop_back();
   doc.truncate_ops(doc.ops.size()-std::min(count,doc.ops.size()));
-  refresh();
+  refresh("paths_dropped");
   emit undoChanged();
 }
 
@@ -583,9 +601,11 @@ opad::json AppDocument::run(const std::string& command, opad::json args, const Q
     throw opad::Error(lockedMessage(e).toStdString());
   }
   if (m_batching) return out;  // the batch makes the step and refreshes once
-  recordStep(label.isEmpty() ? labelFor(command, args) : label, before);
+  const QString step = label.isEmpty() ? labelFor(command, args) : label;
+  recordStep(step, before);
   if (std::vector<std::string> nodes; touches(doc.ops, before, nodes)) m_next = {false, std::move(nodes)};
-  refresh();
+  if (viewOnly(doc.ops, before)) refreshLook("edit", step);  // a hide or a colour: an agent's revision stays
+  else refresh("edit", step);
   return out;
 }
 
@@ -616,7 +636,8 @@ opad::json AppDocument::runAll(const std::vector<std::pair<std::string, opad::js
   }
   if (m_batching) return out;
   recordStep(label, before);
-  refresh();
+  if (viewOnly(doc.ops, before)) refreshLook("edit", label);
+  else refresh("edit", label);
   return out;
 }
 
@@ -643,14 +664,15 @@ void AppDocument::batch(const QString& label, const std::function<void()>& comma
   } catch (...) {
     m_batching = false;
     if (doc.ops.size() > before) doc.truncate_ops(before);
-    refresh();
+    refreshView("batch_failed");  // the ops the batch appended are gone again
     throw;
   }
   m_batching = false;
   if (doc.ops.size() == before) return;
   recordStep(label, before);
   if (std::vector<std::string> nodes; touches(doc.ops, before, nodes)) m_next = {false, std::move(nodes)};
-  refresh();
+  if (viewOnly(doc.ops, before)) refreshLook("edit", label);
+  else refresh("edit", label);
 }
 
 opad::json AppDocument::commitPlan(opad::design::Plan&& plan, const QString& label) {
@@ -660,7 +682,7 @@ opad::json AppDocument::commitPlan(opad::design::Plan&& plan, const QString& lab
   const size_t before = doc.ops.size();
   opad::json report = opad::design::commit(doc, std::move(plan), QSettings().value("user/name").toString().trimmed().toStdString());
   recordStep(label, before);
-  refresh();
+  refresh("edit", label);
   return report;
 }
 
@@ -680,7 +702,7 @@ opad::json AppDocument::commitRemoval(opad::design::Removal&& removal, const QSt
   m_redo.clear();
   while (static_cast<int>(m_undo.size()) > m_undoLimit) m_undo.erase(m_undo.begin());
   emit undoChanged();
-  refresh();  // a roll-back to a deleted op ends there
+  refresh("delete", label);  // a roll-back to a deleted op ends there
   return report;
 }
 
@@ -698,7 +720,7 @@ void AppDocument::setRollback(const std::string& opId) {
     if (const std::string resume = std::exchange(m_resume, {}); doc.find_op(resume)) return rollBackTo(resume);
   if (m_rollback == opId) return;
   m_rollback = opId;
-  refresh();
+  refreshView("editor_rollback");
 }
 
 void AppDocument::rollBackTo(const std::string& opId) {
@@ -706,7 +728,7 @@ void AppDocument::rollBackTo(const std::string& opId) {
   const bool moved = m_rollback != opId;
   m_rollback = opId;
   m_userRollback = !opId.empty();
-  if (moved) refresh();
+  if (moved) refreshView("timeline_rollback");
 }
 
 // The document being replaced and its scene are freed on a worker (UI-41): the Engine's are op JSON trees, 322 MB of BREP
@@ -718,7 +740,58 @@ void AppDocument::disposeOld() {
   t->start(QThread::LowPriority);
 }
 
-void AppDocument::refresh() {
+void AppDocument::contentChanged(const char* cause, const QString& label) {
+  ++contentRevision;
+  ++docRevision;
+  m_contentChange = {{"revision", contentRevision}, {"cause", cause}};
+  if (!label.isEmpty()) m_contentChange["label"] = label.toStdString();
+  m_viewSince = opad::json::object();
+  m_lookSince = opad::json::array();
+  m_lookCount = 0;
+  m_revisionLog.push_back(m_contentChange);
+  if (m_revisionLog.size() > 10) m_revisionLog.erase(m_revisionLog.begin());
+}
+
+void AppDocument::lookChanged(const char* cause, const QString& label) {
+  ++docRevision;
+  ++m_lookCount;
+  opad::json e = {{"cause", cause}};
+  if (!label.isEmpty()) e["label"] = label.toStdString();
+  m_lookSince.push_back(std::move(e));
+  if (m_lookSince.size() > 10) m_lookSince.erase(m_lookSince.begin());
+}
+
+bool AppDocument::viewOnly(const std::vector<opad::Op>& ops, size_t from) {
+  if (from >= ops.size()) return false;  // nothing appended: counted as before
+  for (size_t i = from; i < ops.size(); ++i)
+    if (ops[i].type != "appearance") return false;
+  return true;
+}
+
+opad::json AppDocument::revisionChange() const {
+  opad::json out = m_contentChange.empty() ? opad::json{{"revision", contentRevision}, {"cause", "none"}} : m_contentChange;
+  if (!m_viewSince.empty()) out["view_refreshes"] = m_viewSince;  // the scene re-resolved since, the content unchanged
+  // Hides, shows, colours, opacity and locks since: ops in the log, but nothing an agent references, so no new revision.
+  if (m_lookCount > 0) out["view_edits"] = {{"count", m_lookCount}, {"last", m_lookSince}};
+  return out;
+}
+
+void AppDocument::refresh(const char* cause, const QString& label) {
+  contentChanged(cause, label);
+  resolveScene();
+}
+
+void AppDocument::refreshLook(const char* cause, const QString& label) {
+  lookChanged(cause, label);
+  resolveScene();
+}
+
+void AppDocument::refreshView(const char* cause) {
+  m_viewSince[cause] = m_viewSince.value(cause, 0) + 1;
+  resolveScene();
+}
+
+void AppDocument::resolveScene() {
   m_change = std::exchange(m_next, Change{});
   if (!m_rollback.empty() && !doc.find_op(m_rollback)) m_rollback.clear();  // undone or closed
   if (!m_resume.empty() && !doc.find_op(m_resume)) m_resume.clear();
@@ -737,7 +810,7 @@ void AppDocument::recover(opad::Document&& document,opad::Scene&& resolved) {rec
 
 void AppDocument::recover(opad::Document&& document,opad::Scene&& resolved,const Recovered& into) {
   if(loading || designBusy)throw opad::Error("Document is busy; try recovery again shortly.");
-  emit aboutToReplace();++generation;++revision;dropRollback();m_change={};disposeOld();
+  emit aboutToReplace();++generation;++revision;contentChanged("recover",{});dropRollback();m_change={};disposeOld();
   doc=std::move(document);scene=std::move(resolved);
   linkedUnread=opad::has_assets(doc);  // a snapshot holds no linked file's parts: read as an open reads them
   browse=readOnly=false;hasDocument=true;clearHistory();m_savedIds.clear();m_savedBodies=0;
@@ -753,15 +826,62 @@ void AppDocument::recover(opad::Document&& document,opad::Scene&& resolved,const
 
 // ---------------------------------------------------------------- undo / redo
 void AppDocument::commitSnapshot(opad::Document& document,opad::Scene& resolved,
-                                 unsigned long long expectedRevision,const QString& label) {
+                                 unsigned long long expectedRevision,const QString& label,const char* cause) {
   if(browse) throw opad::Error("viewer_mode: the open file is shown read-only; the user has to save it as an OPAD document before it can be edited");
   if(readOnly) throw opad::Error("read_only: the document is open read-only; the user has to save a copy before it can be edited");
-  if(loading || designBusy || revision!=expectedRevision || document.header.uuid!=doc.header.uuid)
+  if(loading || designBusy || docRevision!=expectedRevision || document.header.uuid!=doc.header.uuid)
     throw opad::Error("stale_revision: the document changed while the agent was working");
   const auto before=doc.ops.size();
+  // Only appearance ops appended to the same log: a look change (the agent's own hide or colour), no new revision.
+  bool look=document.ops.size()>before && viewOnly(document.ops,before);
+  for(size_t i=0;look && i<before;++i)look=document.ops[i].id==doc.ops[i].id;
+  swapIn(document,resolved,before,label,cause,look);
+}
+
+void AppDocument::swapIn(opad::Document& document,opad::Scene& resolved,size_t before,const QString& label,const char* cause,bool look) {
   document.path=doc.path; // Save As may have changed the path without changing geometry.
   std::swap(doc,document);std::swap(scene,resolved);dropRollback();m_change={};
-  recordStep(label,before);updateDirty();++revision;checkActive();emit changed();emit undoChanged();
+  recordStep(label,before);updateDirty();++revision;changedOps(look,cause,label);checkActive();emit changed();emit undoChanged();
+}
+
+namespace {
+opad::Error staleAgent() {return opad::Error("stale_revision: the document changed while the agent was working");}
+}
+
+std::optional<AppDocument::LooksSince> AppDocument::looksSince(const SnapshotBase& base) const {
+  if(contentRevision!=base.content)throw staleAgent();
+  if(docRevision==base.doc)return std::nullopt;
+  // Since the copy the user only changed how things look (hid, showed, coloured, undid such a step): those stay, the
+  // agent's ops go after them. Ids and types only, the ops copied are looks: cheap on any model.
+  LooksSince out;out.doc=docRevision;
+  const auto& ids=base.ids;
+  while(out.common<ids.size() && out.common<doc.ops.size() && doc.ops[out.common].id==ids[out.common])++out.common;
+  for(size_t i=out.common;i<doc.ops.size();++i)if(doc.ops[i].type!="appearance")throw staleAgent();  // added since: looks only
+  out.ops.assign(doc.ops.begin()+static_cast<std::ptrdiff_t>(out.common),doc.ops.end());
+  return out;
+}
+
+void AppDocument::rebase(opad::Document& document,SnapshotBase& base,LooksSince looks) {
+  // The copy's ops must still lead the agent's document (it only appended); those the user undid since were looks.
+  const auto& ids=base.ids;
+  if(document.ops.size()<ids.size() || looks.common>ids.size())throw staleAgent();
+  for(size_t i=0;i<ids.size();++i)if(document.ops[i].id!=ids[i])throw staleAgent();
+  for(size_t i=looks.common;i<ids.size();++i)if(document.ops[i].type!="appearance")throw staleAgent();
+  std::vector<opad::Op> ops;ops.reserve(looks.common+looks.ops.size()+(document.ops.size()-ids.size()));
+  const auto from=[&](size_t i){return std::make_move_iterator(document.ops.begin()+static_cast<std::ptrdiff_t>(i));};
+  ops.insert(ops.end(),from(0),from(looks.common));
+  ops.insert(ops.end(),std::make_move_iterator(looks.ops.begin()),std::make_move_iterator(looks.ops.end()));
+  ops.insert(ops.end(),from(ids.size()),std::make_move_iterator(document.ops.end()));  // moved, never copied: imports are huge
+  document.ops=std::move(ops);document.dirty=true;
+  base.doc=looks.doc;base.ids.resize(looks.common);
+  for(size_t i=looks.common;i<looks.common+looks.ops.size();++i)base.ids.push_back(document.ops[i].id);
+}
+
+void AppDocument::commitRebased(opad::Document& document,opad::Scene& resolved,const SnapshotBase& base,const QString& label,const char* cause) {
+  if(browse) throw opad::Error("viewer_mode: the open file is shown read-only; the user has to save it as an OPAD document before it can be edited");
+  if(readOnly) throw opad::Error("read_only: the document is open read-only; the user has to save a copy before it can be edited");
+  if(contentRevision!=base.content)throw staleAgent();
+  commitSnapshot(document,resolved,base.doc,label,cause);  // the log it was rebased on, else refused
 }
 
 void AppDocument::detach() {
@@ -772,7 +892,8 @@ void AppDocument::detach() {
   m_savedBodies = 0;
   setDisk({}, {}, {});
   updateDirty();
-  ++revision;
+  ++revision;  // the same content, now editable: not a content change (agents check access themselves)
+  m_viewSince["detach"] = m_viewSince.value("detach", 0) + 1;
   emit changed();
   emit pathChanged();
   emit undoChanged();
@@ -788,7 +909,7 @@ bool AppDocument::changesBefore(const std::string& point, size_t from) const {
   const size_t at = std::min(index(point), from);
   for (size_t i = from; i < doc.ops.size(); ++i) {
     const opad::Op& op = doc.ops[i];
-    if (op.type == "regen" || op.type == "appearance") continue;  // how things look shows on the earlier state too (resolve)
+    if (op.type == "regen" || op.type == "appearance" || op.type == "rename") continue;  // how things look and are named shows on the earlier state too (resolve)
     if ((op.type != "edit" && op.type != "delete") || index(op.data.value("target", "")) >= at) return false;
   }
   return true;
@@ -810,22 +931,48 @@ void AppDocument::recordStep(const QString& label, size_t opsBefore) {
   emit undoChanged();
 }
 
+bool AppDocument::undoTopHas(const std::string& opId) const {
+  if (m_undo.empty() || opId.empty() || !canUndo()) return false;
+  const size_t n = std::min(m_undo.back().count, doc.ops.size());
+  for (size_t i = doc.ops.size() - n; i < doc.ops.size(); ++i)
+    if (doc.ops[i].id == opId) return true;
+  return false;
+}
+
+bool AppDocument::redoTopHas(const std::string& opId) const {
+  if (m_redo.empty() || opId.empty()) return false;
+  for (const auto& op : m_redo.back().ops)
+    if (op.id == opId) return true;
+  return false;
+}
+
+bool AppDocument::redoHas(const std::string& opId) const {
+  for (const auto& step : m_redo)
+    for (const auto& op : step.ops)
+      if (op.id == opId) return true;
+  return false;
+}
+
 void AppDocument::undo(int steps) {
   if(m_capturing){const auto identity=generation;QTimer::singleShot(10,this,[this,identity,steps]{if(generation==identity)undo(steps);});return;}
   if (!canUndo()) return;
   std::vector<std::string> nodes;
-  bool local = true;
+  bool local = true, look = true;
+  QString label;
   for (; steps > 0 && !m_undo.empty(); --steps) {
     Step s = std::move(m_undo.back());
     m_undo.pop_back();
+    label = s.label;
     s.ops = doc.truncate_ops(doc.ops.size() - std::min(s.count, doc.ops.size()));
     local = local && s.removed.empty() && touches(s.ops, 0, nodes);
+    look = look && s.removed.empty() && viewOnly(s.ops);
     if (!s.removed.empty()) doc.reinsert_ops(std::move(s.removed));  // the deleted ops back where they stood
     s.removed.clear();
     m_redo.push_back(std::move(s));
   }
   if (local) m_next = {false, std::move(nodes)};
-  refresh();
+  if (look) refreshLook("undo", label);
+  else refresh("undo", label);
   emit undoChanged();
 }
 
@@ -833,11 +980,14 @@ void AppDocument::redo(int steps) {
   if(m_capturing){const auto identity=generation;QTimer::singleShot(10,this,[this,identity,steps]{if(generation==identity)redo(steps);});return;}
   if (!canRedo()) return;
   std::vector<std::string> nodes;
-  bool local = true;
+  bool local = true, look = true;
+  QString label;
   for (; steps > 0 && !m_redo.empty(); --steps) {
     Step s = std::move(m_redo.back());
     m_redo.pop_back();
+    label = s.label;
     local = local && s.removedIds.empty() && touches(s.ops, 0, nodes);
+    look = look && s.removedIds.empty() && viewOnly(s.ops);
     if (!s.removedIds.empty()) s.removed = doc.remove_ops(s.removedIds);
     s.count = s.ops.size();
     doc.restore_ops(std::move(s.ops));
@@ -845,7 +995,8 @@ void AppDocument::redo(int steps) {
     m_undo.push_back(std::move(s));
   }
   if (local) m_next = {false, std::move(nodes)};
-  refresh();
+  if (look) refreshLook("redo", label);
+  else refresh("redo", label);
   emit undoChanged();
 }
 
@@ -1029,7 +1180,7 @@ opad::MergePlan AppDocument::mergeDisk(DiskRead&& read, const QString& label) {
   m_savedBodies = read.bodies.size();
   setDisk(read.file, read.stat, read.manifest);
   linkedUnread = opad::has_assets(doc);  // the file's ops may link files, or other versions of them: read as an open reads them
-  refresh();
+  refresh("disk_merge", label);
   emit undoChanged();
   return plan;
 }
@@ -1072,7 +1223,7 @@ void AppDocument::reloadDisk(DiskRead&& read) {
   markSaved();
   m_savedBodies = doc.body_count();
   setDisk(read.file, read.stat, read.manifest);
-  refresh();
+  refresh("disk_reload");
   emit pathChanged();
   emit message(tr("Reloaded %1 from disk").arg(QFileInfo(read.file).fileName()));
 }

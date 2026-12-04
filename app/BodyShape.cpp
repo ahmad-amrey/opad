@@ -1,6 +1,10 @@
 #include "CurveSamples.hpp"
 #include <Prs3d_PointAspect.hxx>
 #include "BodyShape.hpp"
+#include "opad/cloud_edit.hpp"
+#include <OSD_Parallel.hxx>
+#include <chrono>
+#include <string>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include "opad/geometry.hpp"
 #include <Select3D_SensitiveTriangle.hxx>
@@ -19,6 +23,7 @@
 #include <Select3D_SensitiveCurve.hxx>
 #include <Select3D_SensitivePrimitiveArray.hxx>
 #include <Select3D_SensitiveSet.hxx>
+#include <Poly_Triangulation.hxx>
 #include <SelectBasics_SelectingVolumeManager.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
@@ -152,12 +157,33 @@ class SegmentSet : public Select3D_SensitiveSet {
 };
 
 // How close the segment ab comes to the pick ray (from its near to its far point).
-double rayDistance(const gp_Pnt& eye, const gp_Pnt& away, const gp_Pnt& a, const gp_Pnt& b) {
+// Where the ray from `eye` towards `away` meets triangle p (Moller-Trumbore): the distance from the eye, or < 0 when it
+// misses. The exact triangle under the pointer, unlike the selecting volume's tests, which take its pixel tolerance.
+double rayHitsTriangle(const gp_Pnt& eye, const gp_Pnt& away, const gp_Pnt (&p)[3]) {
+  const gp_Vec dir(eye, away);
+  const double length = dir.Magnitude();
+  if (length < 1e-300) return -1;
+  const gp_Vec d = dir / length, e1(p[0], p[1]), e2(p[0], p[2]);
+  const gp_Vec h = d.Crossed(e2);
+  const double a = e1.Dot(h);
+  if (std::fabs(a) < 1e-300) return -1;
+  const gp_Vec s(p[0], eye);
+  const double u = s.Dot(h) / a;
+  if (u < -1e-9 || u > 1 + 1e-9) return -1;
+  const gp_Vec q = s.Crossed(e1);
+  const double v = d.Dot(q) / a;
+  if (v < -1e-9 || u + v > 1 + 1e-9) return -1;
+  const double t = e2.Dot(q) / a;
+  return t >= 0 ? t : -1;
+}
+
+double rayDistance(const gp_Pnt& eye, const gp_Pnt& away, const gp_Pnt& a, const gp_Pnt& b, gp_Pnt* nearest = nullptr) {
   const gp_Vec u(eye, away), v(a, b), w(a, eye);
   const double uu = u.Dot(u), uv = u.Dot(v), vv = v.Dot(v), uw = u.Dot(w), vw = v.Dot(w), det = uu * vv - uv * uv;
   double t = det > 1e-18 * uu * vv ? (uu * vw - uv * uw) / det : (vv > 0 ? vw / vv : 0);  // along the segment
   t = std::clamp(t, 0.0, 1.0);
   const gp_Pnt on = a.Translated(v * t);
+  if (nearest) *nearest = on;
   const double along = uu > 0 ? gp_Vec(eye, on).Dot(u) / uu : 0;
   return on.Distance(eye.Translated(u * along));
 }
@@ -518,6 +544,7 @@ void BodyPrs::buildSegmentRuns() {
 }
 
 opad::MeshingReport BodyPrs::meshForDisplay(const TopoDS_Shape& shape, double deflection) {
+  if (opad::cloud::is_cloud(shape)) return {};  // points: nothing to mesh
   const auto report = opad::mesh_shape(shape, deflection);
   opad::straighten_ruled_faces(shape);  // extruded walls stay upright seen along the extrusion (TODO 10 A1)
   return report;
@@ -576,10 +603,19 @@ size_t BodyPrs::triangleCount() const {
 
 std::shared_ptr<BodyPrs> BodyPrs::build(const TopoDS_Shape& meshedProto, const Bnd_Box& box, bool drawingOnly, bool drawing,
                                         std::shared_ptr<const opad::FaceColors> faceColors) {
+  if (opad::cloud::is_cloud(meshedProto)) return buildCloud(meshedProto, box, drawingOnly);
   auto p = std::make_shared<BodyPrs>();
   p->box = box;
+  auto clock = std::chrono::steady_clock::now();
+  std::string phases;  // where a big body's time went (BodyPrs::log)
+  auto phase = [&](const char* what) {
+    const auto now = std::chrono::steady_clock::now();
+    phases += (phases.empty() ? "" : ", ") + std::string(what) + " " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - clock).count()) + " ms";
+    clock = now;
+  };
   p->triangles = StdPrs_ShadedShape::FillTriangles(meshedProto);
   p->boundaries = StdPrs_ShadedShape::FillFaceBoundaries(meshedProto);
+  phase("arrays");
   if (faceColors && !faceColors->empty() && !p->triangles.IsNull()) {
     // The faces by colour (index 0: the body's own), each group's triangles filled as the whole body's are.
     TopTools_IndexedMapOfShape faces;
@@ -611,6 +647,12 @@ std::shared_ptr<BodyPrs> BodyPrs::build(const TopoDS_Shape& meshedProto, const B
     return p;
   }
   p->buildNavigation();
+  phase("navigation");
+  const bool mesh = opad::is_mesh_shape(meshedProto);
+  if (mesh) {
+    p->buildMeshPick(meshedProto);
+    phase("mesh picking");
+  }
   TopTools_IndexedMapOfShape edges;
   TopExp::MapShapes(meshedProto, TopAbs_EDGE, edges);
   // A big body (a drawing layer of text and lines: thousands of faces and edges) gets its picking built here as well:
@@ -673,6 +715,7 @@ std::shared_ptr<BodyPrs> BodyPrs::build(const TopoDS_Shape& meshedProto, const B
     // Grouped circular arcs keep the radius of their canonical analytic edge.
     BRepAdaptor_Curve curve(TopoDS::Edge(edges(id+1))); c.radius=curve.Circle().Radius();
   }
+  phase("edges");
   for(const auto& fit:opad::mesh_circles(meshedProto)) {
     TColgp_Array1OfPnt points(1,fit.segments+1);
     BRep_Builder builder; TopoDS_Compound rim; builder.MakeCompound(rim);
@@ -684,6 +727,7 @@ std::shared_ptr<BodyPrs> BodyPrs::build(const TopoDS_Shape& meshedProto, const B
     Handle(Select3D_SensitiveCurve) sensitive=new Select3D_SensitiveCurve(nullptr,points); sensitive->BVH();
     p->circles.emplace(fit.index,Circle{rim,fit.circle.Location(),sensitive,fit.index,fit.circle.Radius(),fit.segments,fit.edges});
   }
+  if (mesh) phase("rims");
   if (big) {
     // Each edge's sensitive (the Edge filter wraps them with owners; a drawing layer's in groups) and the whole body's:
     // its triangles (the navigation set) and its free edges' segments in one set (the Body filter).
@@ -779,6 +823,8 @@ std::shared_ptr<BodyPrs> BodyPrs::build(const TopoDS_Shape& meshedProto, const B
     p->loosePoints=new Graphic3d_ArrayOfPoints(int(loose.size()));
     for(const auto& point:loose) p->loosePoints->AddVertex(point);
   }
+  phase("rest");
+  if (log && p->triangleCount() > 200000) log("body prs: " + std::to_string(p->triangleCount()) + " triangles: " + phases);
   return p;
 }
 
@@ -807,11 +853,35 @@ void BodyShape::syncPainted(bool uniform) {
   }
 }
 
+const Handle(Prs3d_LineAspect)& BodyShape::dashedAspect() {
+  if (m_dashed.IsNull()) {
+    const Handle(Prs3d_LineAspect)& wire = myDrawer->WireAspect();
+    m_dashed = new Prs3d_LineAspect(wire->Aspect()->Color(), Aspect_TOL_DASH, wire->Aspect()->Width());
+  }
+  return m_dashed;
+}
+
 void BodyShape::Compute(const Handle(PrsMgr_PresentationManager)& mgr, const Handle(Prs3d_Presentation)& prs, const Standard_Integer mode) {
   // The zoom refinement's arrays when there are some; everything else below only reads `shown`.
   const auto& shown = m_display && !m_display->triangles.IsNull() ? m_display : m_prs;
+  if (m_prs && m_prs->isCloud()) {  // a point cloud: its points in every display mode (the refinement's visible part when zoomed in)
+    const auto& drawn = m_display && m_display->isCloud() ? m_display : m_prs;
+    if (drawn->cloudPoints.IsNull()) return;
+    Handle(Graphic3d_Group) g = prs->NewGroup();
+    g->SetGroupPrimitivesAspect(myDrawer->PointAspect()->Aspect());
+    g->AddPrimitiveArray(drawn->cloudPoints, Standard_False);
+    if (!m_prs->box.IsVoid()) {
+      double x0, y0, z0, x1, y1, z1;
+      m_prs->box.Get(x0, y0, z0, x1, y1, z1);
+      g->SetMinMaxValues(x0, y0, z0, x1, y1, z1);
+    }
+    return;
+  }
   if(m_prs && m_prs->triangles.IsNull() && (!m_prs->boundaries.IsNull() || !m_prs->loosePoints.IsNull())) {
-    if(!m_prs->boundaries.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->WireAspect()->Aspect());g->AddPrimitiveArray(m_prs->boundaries);}
+    if(!m_prs->dashedLines.IsNull()) {  // two line types (a sketch's construction curves)
+      if(!m_prs->solidLines.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->WireAspect()->Aspect());g->AddPrimitiveArray(m_prs->solidLines);}
+      auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(dashedAspect()->Aspect());g->AddPrimitiveArray(m_prs->dashedLines);
+    } else if(!m_prs->boundaries.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->WireAspect()->Aspect());g->AddPrimitiveArray(m_prs->boundaries);}
     if(!m_prs->loosePoints.IsNull()) {auto g=prs->NewGroup();g->SetGroupPrimitivesAspect(myDrawer->PointAspect()->Aspect());g->AddPrimitiveArray(m_prs->loosePoints);}
     return;
   }
@@ -971,6 +1041,7 @@ template<class Sensitive> using MeshSensitive=Sensitive;
 
 void BodyShape::ComputeSelection(const Handle(SelectMgr_Selection)& selection, const Standard_Integer mode) {
   computeSubShapes(selection, mode);
+  if (m_prs && m_prs->isCloud()) return;  // no faces stand in front of a cloud's points
   if (!m_prs || m_prs->navigation.IsNull() || (mode != AIS_Shape::SelectionMode(TopAbs_EDGE) && mode != AIS_Shape::SelectionMode(TopAbs_VERTEX))) return;
   // One pixel: the faces block only what lies behind them; an edge on a face keeps its own depth tolerance, so it wins.
   Handle(OccluderSensitive) faces = new OccluderSensitive(new OccluderOwner(this), m_prs->navigation);
@@ -979,9 +1050,28 @@ void BodyShape::ComputeSelection(const Handle(SelectMgr_Selection)& selection, c
 }
 
 void BodyShape::computeSubShapes(const Handle(SelectMgr_Selection)& selection, const Standard_Integer mode) {
+  if (m_prs && m_prs->isCloud()) {  // points: the body and its points (as vertices) through the worker's set, nothing else
+    if (mode == AIS_Shape::SelectionMode(TopAbs_VERTEX) && !m_prs->meshGroups[2].IsNull()) selection->Add(new GroupSensitive(this, TopAbs_VERTEX, m_prs->meshGroups[2]));
+    else if (mode == 0 && !m_prs->whole.empty()) {
+      Handle(SelectMgr_EntityOwner) owner = new BodySelectionOwner(myshape, this, 5);
+      for (const auto& sensitive : m_prs->whole) selection->Add(new SharedSensitive(owner, sensitive));
+    }
+    return;
+  }
   if(mode!=0 && opad::is_mesh_shape(myshape)) {
     const auto type=AIS_Shape::SelectionType(mode);
     const auto kind=type==TopAbs_FACE?opad::Ref::Kind::Face:type==TopAbs_EDGE?opad::Ref::Kind::Edge:opad::Ref::Kind::Vertex;
+    if(m_prs && m_prs->meshPicked()) {  // the worker's set, owners made as picked (BodyPrs::meshGroups)
+      selection->Add(new GroupSensitive(this,type,m_prs->meshGroups[type==TopAbs_FACE?0:type==TopAbs_EDGE?1:2]));
+      if(type==TopAbs_VERTEX) for(const auto& [id,circle]:m_prs->circles) {
+        // A rim's centre, and its vertices under the circle's owner too (the viewport admits circle owners only with Ctrl).
+        Handle(CircleOwner) owner=new CircleOwner(circle,this,id);
+        for(TopExp_Explorer vertex(circle.edge,TopAbs_VERTEX);vertex.More();vertex.Next())
+          selection->Add(new Select3D_SensitivePoint(owner,BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()))));
+        selection->Add(new SharedSensitive(owner,circle.sensitive));
+      }
+      return;
+    }
     std::map<std::tuple<double,double,double>,Handle(CircleOwner)> rimVertices;
     std::map<int,Handle(CircleOwner)> circleOwners;
     if(type==TopAbs_VERTEX && m_prs) for(const auto& [id,circle]:m_prs->circles) {
@@ -1136,6 +1226,248 @@ void BodyPrs::buildVertexGroups(const TopTools_IndexedMapOfShape& vertices, cons
   }
 }
 
+namespace {
+// A mesh body's triangles for its Face, Edge and Vertex filters (BodyPrs::meshGroups), built on the mesh worker. The
+// elements are its triangles, read from the triangulations as stored (only their BVH order is kept here). A point pick
+// gathers what is in reach and takes, for a face, the nearest triangle; for an edge or a vertex, of the nearest triangle's
+// sides or corners the one nearest the ray (a scan's sides lie a pixel apart: the nearest in depth alone was often one
+// beside the pointer, and a scan's second layer just behind the surface is hidden). Ordinals as opad::subshape counts them:
+// triangles across the faces in the explorer's order, triangle t's sides 3t..3t+2 (a-b, b-c, c-a), the nodes face by face.
+class MeshPickSet : public Select3D_SensitiveSet {
+  DEFINE_STANDARD_RTTI_INLINE(MeshPickSet, Select3D_SensitiveSet)
+ public:
+  struct Part {
+    Handle(Poly_Triangulation) mesh;
+    gp_Trsf trsf;
+    bool moved = false;
+    int firstTriangle = 0, firstNode = 0;
+  };
+  MeshPickSet(std::vector<Part> parts, int triangles) : Select3D_SensitiveSet(nullptr), m_parts(std::move(parts)), m_order(size_t(triangles)) {
+    for (int i = 0; i < triangles; ++i) m_order[size_t(i)] = i;
+    gp_XYZ sum(0, 0, 0);
+    size_t n = 0;
+    for (const Part& part : m_parts)
+      for (int i = 1; i <= part.mesh->NbNodes(); ++i, ++n) {
+        const gp_Pnt p = node(part, i);
+        m_box.Add(SelectMgr_Vec3(p.X(), p.Y(), p.Z()));
+        sum += p.XYZ();
+      }
+    if (n) m_center = gp_Pnt(sum / double(n));
+  }
+  Standard_Integer Size() const override { return int(m_order.size()); }
+  Select3D_BndBox3d Box(const Standard_Integer i) const override {
+    gp_Pnt p[3];
+    int nodes[3];
+    corners(m_order[size_t(i)], p, nodes);
+    return Select3D_BndBox3d(SelectMgr_Vec3(std::min({p[0].X(), p[1].X(), p[2].X()}), std::min({p[0].Y(), p[1].Y(), p[2].Y()}), std::min({p[0].Z(), p[1].Z(), p[2].Z()})),
+                             SelectMgr_Vec3(std::max({p[0].X(), p[1].X(), p[2].X()}), std::max({p[0].Y(), p[1].Y(), p[2].Y()}), std::max({p[0].Z(), p[1].Z(), p[2].Z()})));
+  }
+  Standard_Real Center(const Standard_Integer i, const Standard_Integer axis) const override {
+    gp_Pnt p[3];
+    int nodes[3];
+    corners(m_order[size_t(i)], p, nodes);
+    return (p[0].Coord(axis + 1) + p[1].Coord(axis + 1) + p[2].Coord(axis + 1)) / 3;
+  }
+  void Swap(const Standard_Integer i, const Standard_Integer j) override { std::swap(m_order[size_t(i)], m_order[size_t(j)]); }
+  Select3D_BndBox3d BoundingBox() override { return m_box; }
+  gp_Pnt CenterOfGeometry() const override { return m_center; }
+  Standard_Integer NbSubElements() const override { return Size(); }
+
+  // A point pick (UI thread): the ordinal of the face, edge or vertex taken, -1 for none; `result` its depth and point.
+  int pick(TopAbs_ShapeEnum type, SelectBasics_SelectingVolumeManager& volume, SelectBasics_PickResult& result) {
+    if (volume.GetActiveSelectionType() != SelectMgr_SelectionType_Point) return -1;
+    m_type = type;
+    m_hits.clear();
+    m_surface = RealLast();
+    m_front = -1;
+    m_eye = volume.GetNearPickedPnt();
+    m_away = volume.GetFarPickedPnt();
+    SelectBasics_PickResult unused;
+    Select3D_SensitiveSet::Matches(volume, unused);
+    if (m_hits.empty()) return -1;
+    const Hit* best = nullptr;
+    if (type == TopAbs_FACE) {
+      for (const Hit& h : m_hits)
+        if (!best || h.depth < best->depth) best = &h;
+    } else if (m_front >= 0) {
+      // The sides or corners of the nearest triangle in reach, nearest the ray: they bound the surface the pointer is on,
+      // so they are in sight (a side a scan's second layer holds just behind it is not, and the view drops it as hidden).
+      for (const Hit& h : m_hits)
+        if (h.triangle == m_front && (!best || h.ray < best->ray)) best = &h;
+      if (!best) return -1;  // the pointer inside a big triangle, away from its sides
+    } else {
+      for (const Hit& h : m_hits)  // beside a silhouette: the nearest
+        if (!best || h.depth < best->depth) best = &h;
+    }
+    result = SelectBasics_PickResult(best->depth, volume.DistToGeometryCenter(m_center), best->point);
+    return best->ordinal;
+  }
+
+  // A box or polygon (UI thread): the ordinals it takes (crossing: any part; window: all of it), at most kTakeLimit.
+  void take(TopAbs_ShapeEnum type, SelectBasics_SelectingVolumeManager& volume, std::vector<int>& out) const {
+    if (Size() == 0) return;
+    const bool crossing = volume.IsOverlapAllowed();
+    const auto& tree = const_cast<MeshPickSet*>(this)->myContent.GetBVH();  // built by the mesh worker: only read here
+    SelectBasics_PickResult unused;
+    std::vector<int> pending{0};
+    while (!pending.empty() && out.size() < kTakeLimit) {
+      const int at = pending.back();
+      pending.pop_back();
+      bool inside = false;
+      if (!volume.OverlapsBox(tree->MinPoint(at), tree->MaxPoint(at), &inside)) continue;
+      const auto& data = tree->NodeInfoBuffer()[size_t(at)];
+      if (data.x() == 0) {
+        pending.push_back(data.y());
+        pending.push_back(data.z());
+        continue;
+      }
+      for (int element = data.y(); element <= data.z() && out.size() < kTakeLimit; ++element) {
+        const int t = m_order[size_t(element)];
+        gp_Pnt p[3];
+        int nodes[3];
+        corners(t, p, nodes);
+        if (type == TopAbs_FACE) {
+          const bool hit = inside || (crossing ? volume.OverlapsTriangle(p[0], p[1], p[2], Select3D_TOS_INTERIOR, unused)
+                                               : volume.OverlapsPoint(p[0]) && volume.OverlapsPoint(p[1]) && volume.OverlapsPoint(p[2]));
+          if (hit) out.push_back(t);
+        } else if (type == TopAbs_EDGE) {
+          for (int k = 0; k < 3; ++k) {
+            const gp_Pnt &a = p[k], &b = p[(k + 1) % 3];
+            if (inside || (crossing ? volume.OverlapsSegment(a, b, unused) : volume.OverlapsPoint(a) && volume.OverlapsPoint(b))) out.push_back(3 * t + k);
+          }
+        } else {
+          for (int k = 0; k < 3; ++k)
+            if (inside || volume.OverlapsPoint(p[k])) out.push_back(nodes[k]);
+        }
+      }
+    }
+    if (type == TopAbs_VERTEX) {  // a node is a corner of several triangles
+      std::sort(out.begin(), out.end());
+      out.erase(std::unique(out.begin(), out.end()), out.end());
+    }
+    if (out.size() >= kTakeLimit && BodyPrs::log) BodyPrs::log("mesh pick: a box took more than " + std::to_string(kTakeLimit) + ", the rest left out");
+  }
+
+ protected:
+  Standard_Boolean overlapsElement(SelectBasics_PickResult& result, SelectBasics_SelectingVolumeManager& volume, Standard_Integer i, Standard_Boolean) override {
+    const int t = m_order[size_t(i)];
+    gp_Pnt p[3];
+    int nodes[3];
+    corners(t, p, nodes);
+    SelectBasics_PickResult r;
+    if (m_type == TopAbs_FACE) {
+      if (!volume.OverlapsTriangle(p[0], p[1], p[2], Select3D_TOS_INTERIOR, r)) return false;
+      m_hits.push_back({r.Depth(), 0, t, t, r.PickedPoint()});
+      result = r;
+      return true;
+    }
+    // The triangle the pointer is on: the nearest the ray itself meets. The volume's own test takes the pick tolerance (12
+    // device pixels for a vertex), so on a fine scan a triangle up to that far off, nearer the eye, won, and none of its
+    // corners was in reach: the click found nothing, more often at one display scale than another.
+    if (const double along = rayHitsTriangle(m_eye, m_away, p); along >= 0 && along < m_surface) m_surface = along, m_front = t;
+    bool any = false;
+    for (int k = 0; k < 3; ++k) {
+      SelectBasics_PickResult h;
+      if (m_type == TopAbs_EDGE) {
+        const gp_Pnt &a = p[k], &b = p[(k + 1) % 3];
+        if (!volume.OverlapsSegment(a, b, h)) continue;
+        gp_Pnt on;
+        const double ray = rayDistance(m_eye, m_away, a, b, &on);
+        m_hits.push_back({h.Depth(), ray, 3 * t + k, t, on});
+      } else {
+        if (!volume.OverlapsPoint(p[k], h)) continue;
+        m_hits.push_back({h.Depth(), rayDistance(m_eye, m_away, p[k], p[k]), nodes[k], t, p[k]});
+      }
+      if (!any || h.Depth() < result.Depth()) result = h;
+      any = true;
+    }
+    return any;
+  }
+  Standard_Boolean elementIsInside(SelectBasics_SelectingVolumeManager&, Standard_Integer, Standard_Boolean) override { return false; }  // point picks only
+  Standard_Real distanceToCOG(SelectBasics_SelectingVolumeManager& volume) override { return volume.DistToGeometryCenter(m_center); }
+
+ private:
+  static constexpr size_t kTakeLimit = 250000;
+  struct Hit {
+    double depth, ray;
+    int ordinal, triangle;
+    gp_Pnt point;
+  };
+  static gp_Pnt node(const Part& part, int i) { return part.moved ? part.mesh->Node(i).Transformed(part.trsf) : part.mesh->Node(i); }
+  // Triangle t's corners and their node ordinals.
+  void corners(int t, gp_Pnt (&p)[3], int (&nodes)[3]) const {
+    size_t k = 0;
+    if (m_parts.size() > 1) {
+      k = size_t(std::upper_bound(m_parts.begin(), m_parts.end(), t, [](int v, const Part& part) { return v < part.firstTriangle; }) - m_parts.begin()) - 1;
+    }
+    const Part& part = m_parts[k];
+    int a, b, c;
+    part.mesh->Triangle(t - part.firstTriangle + 1).Get(a, b, c);
+    const int v[] = {a, b, c};
+    for (int j = 0; j < 3; ++j) {
+      p[j] = node(part, v[j]);
+      nodes[j] = part.firstNode + v[j] - 1;
+    }
+  }
+  std::vector<Part> m_parts;
+  std::vector<int> m_order;  // the BVH's order of the triangles
+  Select3D_BndBox3d m_box;
+  gp_Pnt m_center;
+  // The point pick under way (UI thread only).
+  TopAbs_ShapeEnum m_type = TopAbs_FACE;
+  std::vector<Hit> m_hits;
+  double m_surface = 0;  // how far along the ray the triangle under the pointer is (rayHitsTriangle)
+  int m_front = -1;      // that triangle
+  gp_Pnt m_eye, m_away;
+};
+
+// One filter's view of a MeshPickSet, the group GroupSensitive asks: its tolerance is the stock one of that kind (a
+// vertex 12 px, as Select3D_SensitivePoint).
+class MeshModeGroup : public Select3D_SensitiveEntity, public PickGroup {
+  DEFINE_STANDARD_RTTI_INLINE(MeshModeGroup, Select3D_SensitiveEntity)
+ public:
+  MeshModeGroup(const Handle(MeshPickSet)& set, TopAbs_ShapeEnum type) : Select3D_SensitiveEntity(nullptr), m_set(set), m_type(type) {
+    SetSensitivityFactor(type == TopAbs_VERTEX ? 12 : type == TopAbs_EDGE ? 3 : 2);
+  }
+  Standard_Boolean Matches(SelectBasics_SelectingVolumeManager&, SelectBasics_PickResult&) override { return false; }  // through pick and take
+  Standard_Integer NbSubElements() const override { return m_set->NbSubElements(); }
+  Select3D_BndBox3d BoundingBox() override { return m_set->BoundingBox(); }
+  gp_Pnt CenterOfGeometry() const override { return m_set->CenterOfGeometry(); }
+  Standard_Boolean ToBuildBVH() const override { return false; }
+  int firstOrdinal() const override { return 0; }
+  int pick(SelectBasics_SelectingVolumeManager& volume, SelectBasics_PickResult& result) override { return m_set->pick(m_type, volume, result); }
+  void take(SelectBasics_SelectingVolumeManager& volume, std::vector<int>& out) const override { m_set->take(m_type, volume, out); }
+
+ private:
+  Handle(MeshPickSet) m_set;
+  TopAbs_ShapeEnum m_type;
+};
+}  // namespace
+
+void (*BodyPrs::log)(const std::string&) = nullptr;
+
+void BodyPrs::buildMeshPick(const TopoDS_Shape& mesh) {
+  std::vector<MeshPickSet::Part> parts;
+  int triangles = 0, nodes = 0;
+  for (TopExp_Explorer f(mesh, TopAbs_FACE); f.More(); f.Next()) {  // as opad::subshape walks a mesh
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) t = BRep_Tool::Triangulation(TopoDS::Face(f.Current()), loc);
+    if (t.IsNull()) continue;
+    parts.push_back({t, loc.Transformation(), !loc.IsIdentity(), triangles, nodes});
+    triangles += t->NbTriangles();
+    nodes += t->NbNodes();
+  }
+  if (triangles == 0) return;
+  Handle(MeshPickSet) set = new MeshPickSet(std::move(parts), triangles);
+  set->BVH();
+  meshGroups[0] = new MeshModeGroup(set, TopAbs_FACE);
+  meshGroups[1] = new MeshModeGroup(set, TopAbs_EDGE);
+  meshGroups[2] = new MeshModeGroup(set, TopAbs_VERTEX);
+  meshCounts[0] = triangles;
+  meshCounts[1] = 3 * triangles;
+  meshCounts[2] = nodes;
+}
+
 GroupSensitive::GroupSensitive(BodyShape* body, TopAbs_ShapeEnum type, const Handle(Select3D_SensitiveEntity)& group)
     : Select3D_SensitiveEntity(body->groupOwner(type, dynamic_cast<PickGroup&>(*group).firstOrdinal())), m_body(body), m_type(type), m_group(group) {
   SetSensitivityFactor(group->SensitivityFactor());
@@ -1159,6 +1491,13 @@ Standard_Boolean GroupSensitive::Matches(SelectBasics_SelectingVolumeManager& mg
 Handle(SubShapeOwner) BodyShape::groupOwner(TopAbs_ShapeEnum type, int index) {
   const bool edge = type == TopAbs_EDGE;
   if (!m_prs) return nullptr;
+  if (m_prs->meshPicked()) {
+    const int k = type == TopAbs_FACE ? 0 : edge ? 1 : type == TopAbs_VERTEX ? 2 : -1;
+    if (k < 0 || index < 0 || index >= m_prs->meshCounts[k]) return nullptr;
+    Handle(SubShapeOwner)& owner = m_meshOwners[k][index];
+    if (owner.IsNull()) owner = new MeshOwner(myshape, this, k == 0 ? opad::Ref::Kind::Face : edge ? opad::Ref::Kind::Edge : opad::Ref::Kind::Vertex, index);
+    return owner;
+  }
   const auto& shapes = edge ? m_prs->edgeShapes : m_prs->vertexShapes;
   if (index < 0 || size_t(index) >= shapes.size()) return nullptr;
   auto& owners = edge ? m_edgeOwners : m_vertexOwners;
@@ -1174,4 +1513,291 @@ Handle(SubShapeOwner) BodyShape::groupOwner(TopAbs_ShapeEnum type, int index) {
 
 void NavigationShape::ComputeSelection(const Handle(SelectMgr_Selection)& selection, Standard_Integer) {
   if (!m_prototype.IsNull()) selection->Add(new SharedSensitive(new SelectMgr_EntityOwner(this), m_prototype));
+}
+
+// ---------------------------------------------------------------- point clouds
+std::atomic<int> BodyPrs::cloudColorMode{0};
+size_t BodyPrs::cloudBudget = 8'000'000;
+
+namespace {
+// A cloud's points for picking (BodyPrs::meshGroups[2] and the whole body): runs of kRun points lying near each other (the
+// Morton order of their places in the cloud's box) are the BVH's elements, each with its box, built on the mesh worker. A
+// point pick takes the nearest point in reach; a box or polygon every point it holds (at most kTakeLimit).
+class CloudPickSet : public Select3D_SensitiveSet {
+  DEFINE_STANDARD_RTTI_INLINE(CloudPickSet, Select3D_SensitiveSet)
+ public:
+  static constexpr size_t kRun = 32;
+  CloudPickSet(std::shared_ptr<const opad::cloud::Points> points, const Bnd_Box& box) : Select3D_SensitiveSet(nullptr), m_points(std::move(points)) {
+    const auto& p = *m_points;
+    const size_t n = p.size();
+    double x0 = 0, y0 = 0, z0 = 0, x1 = 1, y1 = 1, z1 = 1;
+    if (!box.IsVoid()) box.Get(x0, y0, z0, x1, y1, z1);
+    const double sx = 2097151.0 / std::max(x1 - x0, 1e-9), sy = 2097151.0 / std::max(y1 - y0, 1e-9), sz = 2097151.0 / std::max(z1 - z0, 1e-9);
+    auto spread = [](uint64_t v) {  // 21 bits, two zeros between each
+      v &= 0x1FFFFF;
+      v = (v | v << 32) & 0x1F00000000FFFFull;
+      v = (v | v << 16) & 0x1F0000FF0000FFull;
+      v = (v | v << 8) & 0x100F00F00F00F00Full;
+      v = (v | v << 4) & 0x10C30C30C30C30C3ull;
+      v = (v | v << 2) & 0x1249249249249249ull;
+      return v;
+    };
+    std::vector<std::pair<uint64_t, uint32_t>> codes(n);
+    OSD_Parallel::For(0, int((n + 65535) / 65536), [&](int b) {
+      for (size_t i = size_t(b) * 65536; i < std::min(n, size_t(b + 1) * 65536); ++i) {
+        auto q = [&](double v, double lo, double s) { return uint64_t(std::clamp((v - lo) * s, 0.0, 2097151.0)); };
+        codes[i] = {spread(q(p.xyz[3 * i], x0, sx)) | spread(q(p.xyz[3 * i + 1], y0, sy)) << 1 | spread(q(p.xyz[3 * i + 2], z0, sz)) << 2, uint32_t(i)};
+      }
+    });
+    std::sort(codes.begin(), codes.end());
+    m_order.resize(n);
+    for (size_t i = 0; i < n; ++i) m_order[i] = codes[i].second;
+    codes = {};
+    const size_t runs = (n + kRun - 1) / kRun;
+    m_runs.resize(runs);
+    m_boxes.resize(runs);
+    for (size_t r = 0; r < runs; ++r) m_runs[r] = int(r);
+    OSD_Parallel::For(0, int((runs + 4095) / 4096), [&](int b) {
+      for (size_t r = size_t(b) * 4096; r < std::min(runs, size_t(b + 1) * 4096); ++r) {
+        std::array<float, 6> bb = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+        for (size_t k = r * kRun; k < std::min(n, (r + 1) * kRun); ++k)
+          for (size_t d = 0; d < 3; ++d) {
+            const float v = p.xyz[3 * size_t(m_order[k]) + d];
+            bb[d] = std::min(bb[d], v), bb[d + 3] = std::max(bb[d + 3], v);
+          }
+        m_boxes[r] = bb;
+      }
+    });
+    m_box = Select3D_BndBox3d(SelectMgr_Vec3(x0, y0, z0), SelectMgr_Vec3(x1, y1, z1));
+    m_center = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  }
+  Standard_Integer Size() const override { return int(m_runs.size()); }
+  Select3D_BndBox3d Box(const Standard_Integer i) const override {
+    const auto& b = m_boxes[size_t(m_runs[size_t(i)])];
+    return Select3D_BndBox3d(SelectMgr_Vec3(b[0], b[1], b[2]), SelectMgr_Vec3(b[3], b[4], b[5]));
+  }
+  Standard_Real Center(const Standard_Integer i, const Standard_Integer axis) const override {
+    const auto& b = m_boxes[size_t(m_runs[size_t(i)])];
+    return 0.5 * (double(b[size_t(axis)]) + b[size_t(axis) + 3]);
+  }
+  void Swap(const Standard_Integer i, const Standard_Integer j) override { std::swap(m_runs[size_t(i)], m_runs[size_t(j)]); }
+  Select3D_BndBox3d BoundingBox() override { return m_box; }
+  gp_Pnt CenterOfGeometry() const override { return m_center; }
+  Standard_Integer NbSubElements() const override { return int(m_order.size()); }
+
+  // A point pick (UI thread): the nearest point in reach, -1 for none.
+  int pick(SelectBasics_SelectingVolumeManager& volume, SelectBasics_PickResult& result) {
+    if (volume.GetActiveSelectionType() != SelectMgr_SelectionType_Point) return -1;
+    m_best = -1;
+    m_bestDepth = RealLast();
+    SelectBasics_PickResult unused;
+    Select3D_SensitiveSet::Matches(volume, unused);
+    if (m_best < 0) return -1;
+    result = SelectBasics_PickResult(m_bestDepth, volume.DistToGeometryCenter(m_center), m_bestPoint);
+    return m_best;
+  }
+  // A box or polygon (UI thread): the points it holds.
+  void take(SelectBasics_SelectingVolumeManager& volume, std::vector<int>& out) const {
+    if (Size() == 0) return;
+    const auto& tree = const_cast<CloudPickSet*>(this)->myContent.GetBVH();  // built by the mesh worker: only read here
+    std::vector<int> pending{0};
+    while (!pending.empty() && out.size() < kTakeLimit) {
+      const int at = pending.back();
+      pending.pop_back();
+      bool inside = false;
+      if (!volume.OverlapsBox(tree->MinPoint(at), tree->MaxPoint(at), &inside)) continue;
+      const auto& data = tree->NodeInfoBuffer()[size_t(at)];
+      if (data.x() == 0) {
+        pending.push_back(data.y());
+        pending.push_back(data.z());
+        continue;
+      }
+      for (int element = data.y(); element <= data.z() && out.size() < kTakeLimit; ++element) {
+        const size_t r = size_t(m_runs[size_t(element)]);
+        for (size_t k = r * kRun; k < std::min(m_order.size(), (r + 1) * kRun); ++k)
+          if (inside || volume.OverlapsPoint(point(m_order[k]))) out.push_back(int(m_order[k]));
+      }
+    }
+    std::sort(out.begin(), out.end());
+    if (out.size() >= kTakeLimit && BodyPrs::log) BodyPrs::log("cloud pick: a box took more than " + std::to_string(kTakeLimit) + " points, the rest left out");
+  }
+
+ protected:
+  Standard_Boolean overlapsElement(SelectBasics_PickResult& result, SelectBasics_SelectingVolumeManager& volume, Standard_Integer i, Standard_Boolean) override {
+    const size_t r = size_t(m_runs[size_t(i)]);
+    bool any = false;
+    for (size_t k = r * kRun; k < std::min(m_order.size(), (r + 1) * kRun); ++k) {
+      SelectBasics_PickResult h;
+      const gp_Pnt q = point(m_order[k]);
+      if (!volume.OverlapsPoint(q, h)) continue;
+      if (!any || h.Depth() < result.Depth()) result = h;
+      any = true;
+      if (h.Depth() < m_bestDepth) m_bestDepth = h.Depth(), m_best = int(m_order[k]), m_bestPoint = q;
+    }
+    return any;
+  }
+  Standard_Boolean elementIsInside(SelectBasics_SelectingVolumeManager& volume, Standard_Integer i, Standard_Boolean) override {
+    const size_t r = size_t(m_runs[size_t(i)]);
+    for (size_t k = r * kRun; k < std::min(m_order.size(), (r + 1) * kRun); ++k)
+      if (!volume.OverlapsPoint(point(m_order[k]))) return false;
+    return true;
+  }
+  Standard_Real distanceToCOG(SelectBasics_SelectingVolumeManager& volume) override { return volume.DistToGeometryCenter(m_center); }
+
+ private:
+  static constexpr size_t kTakeLimit = 250000;
+  gp_Pnt point(uint32_t i) const { return gp_Pnt(m_points->xyz[3 * size_t(i)], m_points->xyz[3 * size_t(i) + 1], m_points->xyz[3 * size_t(i) + 2]); }
+  std::shared_ptr<const opad::cloud::Points> m_points;
+  std::vector<uint32_t> m_order;               // point ordinals in Morton order
+  std::vector<int> m_runs;                     // the BVH's order of the runs
+  std::vector<std::array<float, 6>> m_boxes;   // per run
+  Select3D_BndBox3d m_box;
+  gp_Pnt m_center;
+  int m_best = -1;  // the point pick under way (UI thread only)
+  double m_bestDepth = 0;
+  gp_Pnt m_bestPoint;
+};
+
+class CloudModeGroup : public Select3D_SensitiveEntity, public PickGroup {
+  DEFINE_STANDARD_RTTI_INLINE(CloudModeGroup, Select3D_SensitiveEntity)
+ public:
+  explicit CloudModeGroup(const Handle(CloudPickSet)& set) : Select3D_SensitiveEntity(nullptr), m_set(set) { SetSensitivityFactor(8); }
+  Standard_Boolean Matches(SelectBasics_SelectingVolumeManager&, SelectBasics_PickResult&) override { return false; }  // through pick and take
+  Standard_Integer NbSubElements() const override { return m_set->NbSubElements(); }
+  Select3D_BndBox3d BoundingBox() override { return m_set->BoundingBox(); }
+  gp_Pnt CenterOfGeometry() const override { return m_set->CenterOfGeometry(); }
+  Standard_Boolean ToBuildBVH() const override { return false; }
+  int firstOrdinal() const override { return 0; }
+  int pick(SelectBasics_SelectingVolumeManager& volume, SelectBasics_PickResult& result) override { return m_set->pick(volume, result); }
+  void take(SelectBasics_SelectingVolumeManager& volume, std::vector<int>& out) const override { m_set->take(volume, out); }
+
+ private:
+  Handle(CloudPickSet) m_set;
+};
+
+// A colour for a scalar between lo and hi: blue, cyan, green, yellow, red.
+Graphic3d_Vec4ub ramp(float v, float lo, float hi) {
+  const float t = hi > lo ? std::clamp((v - lo) / (hi - lo), 0.f, 1.f) : 0.5f;
+  const float r = std::clamp(1.5f - std::abs(4 * t - 3), 0.f, 1.f), g = std::clamp(1.5f - std::abs(4 * t - 2), 0.f, 1.f), b = std::clamp(1.5f - std::abs(4 * t - 1), 0.f, 1.f);
+  return Graphic3d_Vec4ub(uint8_t(r * 255), uint8_t(g * 255), uint8_t(b * 255), 255);
+}
+}  // namespace
+
+Handle(Graphic3d_ArrayOfPoints) BodyPrs::cloudArray(const opad::cloud::Points& p, const std::vector<uint32_t>* only, int mode, size_t budget, size_t* drawn,
+                                                    const std::vector<uint32_t>* overrides, const std::array<double, 3>* own, const opad::cloud::Edit* edit) {
+  const size_t base = p.size();
+  const opad::cloud::Points* added = edit && !edit->added.empty() ? &edit->added : nullptr;
+  const size_t n = only ? only->size() : base;
+  if (n == 0 && !added) return nullptr;
+  // Which colour: the scan's own, shaded by the normals (grey), the scalar's ramp, or none (the body's colour).
+  if (mode == 0) mode = p.colored() ? 1 : p.has_normals() ? 2 : 4;
+  if (mode == 1 && !p.colored()) mode = 4;
+  if (mode == 2 && !p.has_normals()) mode = 4;
+  if (mode == 3 && !p.has_scalar()) mode = 4;
+  const bool colours = mode != 4 || overrides;  // an overlay colours its points, the rest take the body's colour
+  const Graphic3d_Vec4ub body = own ? Graphic3d_Vec4ub(uint8_t(std::clamp((*own)[0], 0.0, 1.0) * 255), uint8_t(std::clamp((*own)[1], 0.0, 1.0) * 255), uint8_t(std::clamp((*own)[2], 0.0, 1.0) * 255), 255) : Graphic3d_Vec4ub(204, 204, 204, 255);
+  const size_t m = std::min(n, std::max<size_t>(budget, 1));
+  // An even sample of a bigger cloud: a stride through a pseudo-random order, so scan lines do not beat with it.
+  auto pick = [&](size_t k) -> size_t {
+    const size_t j = m == n ? k : size_t((uint64_t(k) * 2654435761ull) % n);
+    return only ? (*only)[j] : j;
+  };
+  // An edit's points: moved ones found by a bit, then their offset by search; deleted ones by a bit.
+  std::vector<uint64_t> movedBits, deletedBits;
+  if (edit) {
+    const size_t all = base + (added ? added->size() : 0);
+    movedBits.assign(base / 64 + 1, 0);
+    for (uint32_t i : edit->moved)
+      if (i < base) movedBits[i / 64] |= uint64_t(1) << (i % 64);
+    deletedBits.assign(all / 64 + 1, 0);
+    for (const auto& r : edit->deleted.ranges)
+      for (uint64_t i = r[0]; i <= r[1] && i < all; ++i) deletedBits[size_t(i / 64)] |= uint64_t(1) << (i % 64);
+  }
+  auto gone = [&](size_t i) { return !deletedBits.empty() && (deletedBits[i / 64] >> (i % 64) & 1); };
+  float lo = 0, hi = 1;
+  if (mode == 3) {
+    std::vector<float> s;
+    for (size_t k = 0; k < std::min<size_t>(m, 20000); ++k)
+      if (const size_t i = pick(k * std::max<size_t>(1, m / 20000)); i < base) s.push_back(p.scalar[i]);
+    std::sort(s.begin(), s.end());
+    if (!s.empty()) lo = s[s.size() / 50], hi = s[s.size() - 1 - s.size() / 50];
+  }
+  // Added points are drawn after the sample, all of them (a few, by hand), unless `only` names its own.
+  const size_t extra = added && !only ? added->size() : 0;
+  if (m + extra == 0) return nullptr;
+  Handle(Graphic3d_ArrayOfPoints) a = new Graphic3d_ArrayOfPoints(int(m + extra), colours ? Graphic3d_ArrayFlags_VertexColor : Graphic3d_ArrayFlags_None);
+  const double light[3] = {0.32, 0.45, 0.83};
+  auto put = [&](size_t i) {
+    if (gone(i)) return;
+    const opad::cloud::Points& from = i < base ? p : *added;
+    const size_t j = i < base ? i : i - base;
+    if (i >= base && (!added || j >= added->size())) return;
+    float x = from.xyz[3 * j], y = from.xyz[3 * j + 1], z = from.xyz[3 * j + 2];
+    if (i < base && !movedBits.empty() && (movedBits[i / 64] >> (i % 64) & 1)) {
+      const auto at = std::lower_bound(edit->moved.begin(), edit->moved.end(), uint32_t(i));
+      const float* o = &edit->offsets[3 * size_t(at - edit->moved.begin())];
+      x += o[0], y += o[1], z += o[2];
+    }
+    const int v = a->AddVertex(x, y, z);
+    if (!colours) return;
+    Graphic3d_Vec4ub c;
+    if (overrides && i < overrides->size() && ((*overrides)[i] >> 24) != 0) {
+      const uint32_t o = (*overrides)[i];
+      c = Graphic3d_Vec4ub(uint8_t(o >> 16), uint8_t(o >> 8), uint8_t(o), 255);
+    } else if (mode == 4 || (mode == 1 && !from.colored()) || (mode == 2 && !from.has_normals()) || (mode == 3 && !from.has_scalar())) c = body;
+    else if (mode == 1) c = Graphic3d_Vec4ub(from.rgb[3 * j], from.rgb[3 * j + 1], from.rgb[3 * j + 2], 255);
+    else if (mode == 2) {
+      const float* nn = &from.normals[3 * j];
+      const double d = std::abs(nn[0] * light[0] + nn[1] * light[1] + nn[2] * light[2]);
+      const uint8_t g = uint8_t(std::clamp(70.0 + 175.0 * d, 0.0, 255.0));
+      c = Graphic3d_Vec4ub(g, g, uint8_t(std::min(255, g + 10)), 255);
+    } else {
+      c = ramp(from.scalar[j], lo, hi);
+    }
+    a->SetVertexColor(v, c);
+  };
+  for (size_t k = 0; k < m; ++k) put(pick(k));
+  for (size_t k = 0; k < extra; ++k) put(base + k);
+  if (a->VertexNumber() == 0) return nullptr;
+  if (drawn) *drawn = size_t(a->VertexNumber());
+  return a;
+}
+
+std::shared_ptr<BodyPrs> BodyPrs::buildCloud(const TopoDS_Shape& shape, const Bnd_Box& box, bool drawingOnly) {
+  auto p = std::make_shared<BodyPrs>();
+  p->box = box;
+  const auto start = std::chrono::steady_clock::now();
+  auto points = std::make_shared<const opad::cloud::Points>(opad::cloud::from_shape(shape));
+  p->cloudData = points;
+  p->cloudMode = cloudColorMode.load();
+  p->cloudPoints = cloudArray(*points, nullptr, p->cloudMode, cloudBudget, &p->cloudDrawn);
+  p->cloudSpacing = opad::cloud::spacing(*points);
+  if (!drawingOnly && points->size()) {
+    Handle(CloudPickSet) set = new CloudPickSet(points, box);
+    set->BVH();
+    p->meshGroups[2] = new CloudModeGroup(set);
+    p->meshCounts[2] = int(points->size());
+    set->SetSensitivityFactor(6);
+    p->whole.push_back(set);
+    p->navigation = set;  // the orbit's pivot and the hovered point land on the points
+  }
+  if (log && points->size() > 1000000)
+    log("cloud prs: " + std::to_string(points->size()) + " points, " + std::to_string(p->cloudDrawn) + " drawn, " +
+        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()) + " ms");
+  return p;
+}
+
+float BodyShape::pointSize() const {
+  return myDrawer->HasOwnPointAspect() ? float(myDrawer->PointAspect()->Aspect()->Scale()) : 1.f;
+}
+
+bool BodyShape::setPointSize(float pixels) {
+  pixels = std::clamp(std::round(pixels * 2) / 2, 1.f, 12.f);
+  if (myDrawer->HasOwnPointAspect() && myDrawer->PointAspect()->Aspect()->Type() == Aspect_TOM_POINT && myDrawer->PointAspect()->Aspect()->Scale() == pixels) return false;
+  Quantity_Color colour = myDrawer->HasOwnPointAspect() ? myDrawer->PointAspect()->Aspect()->Color() : myDrawer->ShadingAspect()->Color();
+  if (!myDrawer->HasOwnPointAspect()) myDrawer->SetPointAspect(new Prs3d_PointAspect(Aspect_TOM_POINT, colour, pixels));
+  myDrawer->PointAspect()->SetTypeOfMarker(Aspect_TOM_POINT);
+  myDrawer->PointAspect()->SetScale(pixels);
+  SynchronizeAspects();
+  return true;
 }

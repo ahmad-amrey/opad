@@ -4,6 +4,7 @@
 #include "opad/commands.hpp"
 #include "opad/agent.hpp"
 #include "opad/design/feature.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch.hpp"
 #include "opad/design/drawing_sketch.hpp"
 #include "opad/design/mesh_solid.hpp"
@@ -108,13 +109,17 @@ json index_reference_warnings(const design::FeatureSpec& spec, const json& input
   for (const auto& in : spec.inputs) {
     if ((in.type != "edges" && in.type != "faces") || !inputs.contains(in.name) || !inputs[in.name].is_array()) continue;
     const std::string kind = in.type == "edges" ? "edge" : "face";
-    size_t indexed = 0;
+    const std::string also = in.faces ? "face" : kind;  // fillet and chamfer take faces in their edge input
+    size_t indexed = 0, others = 0;  // others: faces given by index in an edge input
     for (const auto& r : inputs[in.name]) {
-      if (r.is_string()) indexed += r.get<std::string>().find("/" + kind + "/") != std::string::npos;
-      else if (r.is_object() && !r.contains("select") && r.contains("index") && r.value("kind", "") == kind) ++indexed;
+      std::string k;
+      if (r.is_string()) k = r.get<std::string>().find("/" + kind + "/") != std::string::npos ? kind : r.get<std::string>().find("/" + also + "/") != std::string::npos ? also : "";
+      else if (r.is_object() && !r.contains("select") && r.contains("index")) k = r.value("kind", "");
+      if (k == kind) ++indexed;
+      else if (k == also) ++indexed, ++others;
     }
     if (indexed)
-      warnings.push_back("inputs." + in.name + ": " + std::to_string(indexed) + " " + kind + (indexed == 1 ? "" : "s") +
+      warnings.push_back("inputs." + in.name + ": " + std::to_string(indexed) + " " + (indexed == 1 ? (others ? kind + " or " + also : kind) : (others ? kind + "s or " + also + "s" : kind + "s")) +
                          " given by index; a change that renumbers the body's " + kind + "s (a parameter, an earlier feature) can make it pick others or fail. "
                          "Prefer a rule {body, kind, select, expect}: query_entities returns one for what it matched (rule).");
   }
@@ -133,6 +138,10 @@ json picked_bodies(const Scene& scene, const json& refs) {
   }
   return out;
 }
+
+// The document's parameters as expressions read them (sketch shape picks and lengths).
+// With every sketch dimension (d1, d2...) as its value: a sketch's shapes may be sized by another sketch's dimensions.
+design::ParamTable scene_params(const Scene& scene) { return design::scene_parameters(scene, {}, "mm"); }
 
 }  // namespace
 
@@ -192,12 +201,30 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
 
   reg("feature_kinds", "Every feature kind with the inputs it takes", json::object(), false, [](Document*, const json&) { return design::feature_specs_json(); });
 
-  reg("features", "The design history: sketches and features in order, with their state", {{"doc", "path"}}, false, [](Document* d, const json&) {
+  reg("features", "The design history: sketches and features in order, with their state; offset/limit page it",
+      {{"doc", "path"}, {"offset", "int - first item of the page (default 0)"}, {"limit", "int - items per page (default all)"},
+       {"detail", {{"type", "string"}, {"enum", {"full", "compact"}}, {"description", "compact: id, kind, name, state (ok, error, suppressed)"}}}},
+      false, [](Document* d, const json& a) {
     Document& doc = need(d);
     const Scene s = resolve(doc);
+    const bool compact = a.value("detail", "full") == "compact";
     json out = json::array();
     for (const auto& e : effective_ops(doc)) {
-      if (e.op->type == "sketch") {
+      if (compact && (e.op->type == "sketch" || e.op->type == "feature")) {
+        const SketchItem* k = e.op->type == "sketch" ? s.sketch(e.op->id) : nullptr;
+        const Feature* f = k ? nullptr : s.feature(e.op->id);
+        if (!k && !f) continue;
+        const std::string& error = k ? k->error : f->error;
+        json j = {{"id", e.op->id}, {"kind", k ? std::string("sketch") : f->kind}, {"name", k ? k->name : f->name},
+                  {"state", !error.empty() ? "error" : f && f->suppressed ? "suppressed" : "ok"}};
+        if (!error.empty()) {  // a line, cut on a character boundary
+          size_t cut = std::min(error.size(), size_t(160));
+          while (cut < error.size() && cut > 0 && (static_cast<unsigned char>(error[cut]) & 0xC0) == 0x80) --cut;
+          j["error"] = cut < error.size() ? error.substr(0, cut) + "..." : error;
+        }
+        if (const std::string& c = k ? k->component : f->component; !c.empty()) j["component"] = c;
+        out.push_back(std::move(j));
+      } else if (e.op->type == "sketch") {
         const SketchItem* k = s.sketch(e.op->id);
         json j = {{"id", e.op->id}, {"type", "sketch"}, {"name", k->name}, {"plane", k->plane}, {"dof", k->dof}, {"visible", k->visible}};
         j["entities"] = k->geometry.value("entities", json::array()).size();
@@ -218,7 +245,7 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         out.push_back(j);
       }
     }
-    return out;
+    return page_list(std::move(out), a);
   });
 
   reg("sketch", "Create a sketch on a plane from its geometry: points, entities, constraints and high-level shapes (rectangles, rounded rectangles, arcs by three points or a radius, paths with fillets and tangent arcs, slots, offsets, text), which become ordinary curves; the result's id_map lists what each shape made. Points, entities, constraints, images and patterns share one id space: point 1 and entity 1 collide, so number them apart (points 1-99, entities 100-199, constraints 200+). The agent guide (MCP resource opad://guide/agent) describes the format",
@@ -232,7 +259,8 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         const Frame frame = design::resolve_plane(doc, s, plane);
         plane["frame"] = frame.to_json();
         json id_map;
-        const json geometry = design::expand_sketch_shapes(parse_if_text(a.value("geometry", json::object())), &id_map);
+        const design::ParamTable params = scene_params(s);
+        const json geometry = design::expand_sketch_shapes(parse_if_text(a.value("geometry", json::object())), &id_map, &params);
         const std::string name = a.contains("name") ? a["name"].get<std::string>() : design::next_name(s, "Sketch");
         json op = design::make_sketch_op(name, plane, geometry);
         if (!component.empty()) op["component"] = component;
@@ -240,6 +268,7 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         out["sketch_id"] = out["ids"][0];
         out["frame"] = design::frame_result(frame);
         if (!id_map.empty()) out["id_map"] = id_map;
+        if (json names = design::sketch_dimension_names(doc, out["sketch_id"].get<std::string>()); !names.empty()) out["dimension_names"] = std::move(names);
         return out;
       });
 
@@ -280,7 +309,10 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         Document& doc = need(d);
         json set = json::object();
         json id_map;
-        if (a.contains("geometry")) set["geometry"] = design::expand_sketch_shapes(parse_if_text(a["geometry"]), &id_map);
+        if (a.contains("geometry")) {
+          const design::ParamTable params = scene_params(resolve(doc));
+          set["geometry"] = design::expand_sketch_shapes(parse_if_text(a["geometry"]), &id_map, &params);
+        }
         if (a.contains("name")) set["name"] = a["name"];
         json frame;
         if (a.contains("plane")) {
@@ -297,6 +329,7 @@ void register_design_commands(const std::function<void(const CommandInfo&, Handl
         out["sketch_id"] = a.at("target");
         if (!frame.is_null()) out["frame"] = frame;
         if (!id_map.empty()) out["id_map"] = id_map;
+        if (json names = design::sketch_dimension_names(doc, a.at("target").get<std::string>()); !names.empty()) out["dimension_names"] = std::move(names);
         return out;
       });
 

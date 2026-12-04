@@ -5,12 +5,26 @@
 #include "sketch_geom.hpp"
 namespace opad::design {
 std::vector<int> connected_entities(const Sketch& sketch,const std::vector<int>& seeds);
+// The chain through each seed curve, as other CAD programs select it: curve ends are linked where only two curves of a kind
+// (construction or not) meet, at any corner, and where several branch only between two that each take the other for the
+// smooth way on (turning at most 15 degrees, clearly the nearest); the chain is the path or loop those links make, the same
+// whichever of its curves is the seed or which way they were drawn. A path whose loose end comes back to a point it runs
+// through loses that end's curve (never the seed's side), so no three of its curves meet at a point. connected_entities takes
+// everything connected instead (the whole shape: what Move, Align and a rigid group want). Each seed, then its chain.
+std::vector<int> chain_entities(const Sketch& sketch,const std::vector<int>& seeds);
 struct SketchTransform {
   double x=0,y=0,angle=0,scale=1,cx=0,cy=0;
   bool mirror=false; // reflect about the local x axis through (cx,cy), then rotate/scale/translate
 };
 // Moved in place (not a copy), the curves take the whole of every rigid group they belong to (rigid_closure).
 std::vector<int> transform_entities(Sketch& sk,const std::vector<int>& ids,const SketchTransform& transform,bool copy);
+// Mirror: about the line `axis` (a line of the sketch), or with axis 0 about the line through (t.cx, t.cy) whose angle is
+// half of t.angle (t's other fields are ignored). Copy: new curves, nothing ties them; Symmetric: the copy held to the
+// originals by Symmetric constraints on their point pairs (Equal on circles) about the axis (with axis 0 a fixed
+// construction line is made for it); Flip: the curves themselves are reflected (their rigid groups along). The axis line is
+// never mirrored. Returns the copies (Flip: the curves moved).
+enum class MirrorResult { Copy, Symmetric, Flip };
+std::vector<int> mirror_entities(Sketch& sk,const std::vector<int>& ids,int axis,SketchTransform t,MirrorResult result);
 // The ids with every point and curve of each Rigid constraint that names one of them, until nothing more joins.
 std::vector<int> rigid_closure(const Sketch& sk,const std::vector<int>& ids);
 // Align (the sketch's Modify > Align): turns the curves `ids` (and their rigid groups) as one about `pivot`, an end of the
@@ -26,9 +40,29 @@ struct SketchAlign { int reference=0,pivot=0,target=0; AlignTo to=AlignTo::Verti
 SketchTransform align_transform(const Sketch& sk,const SketchAlign& align);
 std::vector<int> align_entities(Sketch& sk,const std::vector<int>& ids,const SketchAlign& align);
 std::vector<int> append_sketch_shape(Sketch& sk,const TopoDS_Shape& shape,const Frame& frame={},bool construction=false,bool fixed=false);
+// The curves `ids` as the chains an offset makes one copy of each: a chain runs on through the points where exactly two of
+// them meet (by point, or apart in one place) and stops at a free end or where several branch; a circle, an ellipse or a
+// closed spline is a chain of its own. `closed`: it comes back to where it started (it grows outward or inward, else it
+// offsets to one side). Points are left out; the order follows `ids` (each chain's curves in their order along it).
+struct OffsetGroup { std::vector<int> ids; bool closed=false; };
+// The curves of `after` that are new or whose shape differs from `before`. `exact`: any difference at all (what a tool's
+// work did); else a point moved by less than a millionth of the sketch's size counts as still (what a solve did: a sketch
+// with freedom left, or saved a hair off its constraints, comes out of every solve with all its points shifted by about
+// 1e-7, and an exact comparison drew every curve of it as changed). An Apply tool's preview draws the union of the two:
+// exact against the work's own result, with the tolerance against the solved one.
+std::vector<int> changed_entities(const Sketch& before,const Sketch& after,bool exact=false);
+std::vector<OffsetGroup> offset_groups(const Sketch& sk,const std::vector<int>& ids);
 // The kernel's offset of the connected chain `ids` (lines, arcs, splines) by `distance` (the sign picks the side), as new
-// plain curves; returns them.
+// plain curves; returns them. Several chains: one offset_groups chain at a time.
 std::vector<int> offset_entities(Sketch& sk,const std::vector<int>& ids,double distance,bool round);
+// An open chain offsets to one side only, a parallel copy (no end caps, never closed): the signed distance (|distance|
+// with the kernel's sign) whose copy lies nearer (tx, ty), the side the pointer is on. A closed chain: its kernel sign as
+// given is kept by the caller (positive grows outward).
+double offset_side(const Sketch& sk,const std::vector<int>& ids,double distance,bool round,double tx,double ty);
+// The signed distance one chain of offset_groups is offset by, as if it were picked alone with the pointer at (tx, ty): a
+// closed chain `distance` (positive grows outward); an open one its copy on the side of the chain the pointer is on for a
+// positive distance, on the other side for a negative one (so a negative distance turns every chain round).
+double offset_toward(const Sketch& sk,const OffsetGroup& chain,double distance,bool round,double tx,double ty);
 // The same, held by an offset relationship (SkConstraint::Type::Offset, `expr` kept as typed): the chain and its offset keep
 // their shape and move and turn together, and a new value of the relationship (double-click its label, or an expression's
 // parameter) makes the offset again at that distance (refresh_offsets). Returns the relationship.
@@ -46,6 +80,12 @@ int extend_entity(Sketch& sk,int entity,double x,double y);
 // from the corner, the nearest that fits) and the curves; false when none fits.
 struct FilletCorner { double cx=0,cy=0,ax=0,ay=0,bx=0,by=0,r=0; int first=0,second=0; bool ccw=true; };  // ccw: from a to b
 bool fillet_geometry(const Sketch& sk,int point,double r,FilletCorner& out);
+// Why no fillet of radius r fits at `point`, for the tool to say (kind None when one fits): TooFew = fewer than two lines
+// or arcs end at that point (the other passes through it, or ends at a point of its own: a drawing's coincident ends),
+// TooMany = more than two (`curves` how many), Spline = a spline ends there, Tangent = the two meet tangent (no corner),
+// TooBig = the curves are too short or too curved for r (`largest`: about the largest radius that fits, 0 when none).
+struct FilletProblem { enum Kind { None, TooFew, TooMany, Spline, Tangent, TooBig } kind=None; int curves=0; double largest=0; };
+FilletProblem fillet_problem(const Sketch& sk,int point,double r);
 // Makes it: each curve ends where the arc touches it, the arc is tangent to both with its radius (`expr` kept as typed);
 // what measured a trimmed line's whole length moves to a construction line along the old side, an arc's length goes; the
 // old corner stays as a virtual sharp on both curves when something still refers to it. Returns the arc. Throws (the

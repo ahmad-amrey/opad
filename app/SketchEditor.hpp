@@ -10,6 +10,8 @@
 #include <QTimer>
 #include <QPointer>
 #include <array>
+#include <atomic>
+#include <memory>
 #include <map>
 #include <optional>
 #include <set>
@@ -24,6 +26,7 @@
 #include "SketchSnap.hpp"
 #include "SnapMarkers.hpp"
 #include "opad/design/sketch.hpp"
+#include "opad/design/sketch_modify.hpp"
 #include <QElapsedTimer>
 
 class JobRunner;
@@ -31,6 +34,7 @@ class Job;
 class SketchGeometryCache;
 namespace opad::design {
 struct CurveCuts;
+struct OffsetGroup;
 }
 class DimensionHandle;
 
@@ -74,7 +78,9 @@ class SketchEditor : public QObject, public SketchInput {
   // What was typed for `key`, else `fallback`; a fallback in millimetres ("2 mm") is offered in the document's unit.
   QString option(const QString& key, const QString& fallback = {}) const;
   void setOption(const QString& key, const QString& value) { m_options[key] = value; }
-  QString dimensionText(const opad::design::SkConstraint& c) const;  // "R1 in", "fx: 12.5 mm", "(45°)"
+  QString dimensionText(const opad::design::SkConstraint& c, bool fx = true) const;  // "R1 in", "fx: 12.5 mm", "(45°)"; fx false: no "fx: " (the drawn label marks it apart)
+  static QString dimensionName(const opad::design::SkConstraint& c);  // "d3": what every value of the document calls it
+  static bool expressionDriven(const opad::design::SkConstraint& c);  // its value comes from an expression, not a number
   // keep: Shift held with Enter or the Apply button: a tool that closes after its Apply (sketchkeys::afterApply) stays for
   // another use.
   void applyTool(bool keep = false);
@@ -159,7 +165,11 @@ class SketchEditor : public QObject, public SketchInput {
   void benchPointer();
   void benchOneShot();  // OPAD_BENCH_SKETCH_ONESHOT: a tool used once closes after Apply, Shift keeps it
   void benchMeasure();  // OPAD_BENCH_SKETCH_MEASURE: D measures, Shift+D dimensions, hovering a constraint names it
+  void benchDimNames();  // OPAD_BENCH_SKETCH_DIMNAMES: a click on a dimension puts its name into the open value box; fx marks
+  void benchChainDim();  // OPAD_BENCH_SKETCH_CHAINDIM: double-click selects the chain; a dimension drawn whole while placed and typed
+  void benchFillet();  // OPAD_BENCH_SKETCH_FILLET: Sketch fillet on the open sketch's line-arc corners
   void benchMovement();  // OPAD_BENCH_SKETCH_MOVEMENT: a constraint added or a dimension changed moves only what it must
+  void benchLassoMirror();  // OPAD_BENCH_SKETCH_LASSO: lasso and box windows by screen direction, mirror's three outcomes
   void benchTrail();  // OPAD_BENCH_OVERLAY_TRAIL's sketch part (OverlayTrailBench.cpp)
   void refreshSnap();  // a snap setting changed (Ortho, a snap kind): read again, the pointer's snap again where it is
   size_t settingsReads() const { return m_settingsReads; }  // benches: once per change, never per mouse move
@@ -175,7 +185,7 @@ class SketchEditor : public QObject, public SketchInput {
   void sketchMove(double u, double v, Qt::KeyboardModifiers mods, bool dragging) override;
   void sketchLeave() override;
   void sketchRelease(double u, double v, Qt::KeyboardModifiers mods) override;
-  void sketchDoubleClick(double u, double v) override;
+  void sketchDoubleClick(double u, double v, Qt::KeyboardModifiers mods = {}) override;
   bool sketchKey(QKeyEvent* e) override;
   bool sketchType(QKeyEvent* e) override;
 
@@ -185,6 +195,7 @@ class SketchEditor : public QObject, public SketchInput {
  signals:
   void toolChanged(const QString& tool);
   void status(const QString& text);  // what the tool waits for, or why a change was refused
+  void refused(const QString& why);  // a click that changed nothing, and why: also shown where the user looks (a toast)
   void changed();                    // geometry, selection or undo state
   void workflowChanged();
   void hintsChanged();  // what Shift does changed (the pointer onto a guide or off it): keyHints() again
@@ -324,6 +335,7 @@ class SketchEditor : public QObject, public SketchInput {
   size_t transientSolid(const QColor& c) const;       // rubber band and highlight segments in that colour (benches)
   size_t transientDashed(const QColor& c) const;      // dashed ones (a frame, a measure being taken)
   size_t sketchSolid(const QColor& c) const;          // the sketch's own curves' segments drawn in that colour (benches)
+  size_t sketchThin(const QColor& c) const;           // its thin segments in that colour: dimensions' lines, arrows (benches)
   bool drawsCursor() const;  // grid snapping: the editor draws the drawing cursor at the snapped point, the pointer is hidden
   std::optional<std::pair<double, double>> m_drawnCursor;  // where it was last drawn (none: not drawn), sketch coordinates
   bool m_inTransient = false;  // updateTransient is telling the viewport whether it draws the cursor
@@ -331,6 +343,7 @@ class SketchEditor : public QObject, public SketchInput {
   std::optional<snapmarkers::Marker> m_marker;        // the marker drawn where the pointer snapped (none: a dot)
   double m_markerTurn = 0;                            // its turn on the screen (radians): an extension's follows its line
   Hit hitTest(double u, double v) const;
+  Hit constraintAt(double u, double v) const;  // a dimension's value or a constraint's badge there, in any tool
   double tol() const;  // pick distance in sketch units
   int pointFor(const Snap& s);           // reuse or create (with the on-curve constraint and the snap's holds)
   // The constraints a click at `s` adds, for the pictograms beside the pointer (UI-21): the new point's (it reuses a point,
@@ -374,6 +387,7 @@ class SketchEditor : public QObject, public SketchInput {
   // A constraint's badge or a dimension's value under the pointer says what it is (a tooltip after a rest, the status bar's
   // hover text at once): its kind, its value, what it holds, what a click does there.
   void hoverTip();
+  int tipTarget() const;  // the constraint the pointer names now: the hovered one, or in Trim/Extend/Split the badge under it
   QTimer m_tipTimer;
   int m_tipShown = 0;  // the constraint the hover text names (0: none)
   // Least movement for the change being made (SolveOptions::moves, read by solveOptions): a constraint added gives way at
@@ -382,6 +396,10 @@ class SketchEditor : public QObject, public SketchInput {
   void placeDimension(double u, double v);
   void editDimension(int id, bool fresh);
   void commitDimensionEdit();
+  bool nameShown(int id) const;      // a selected or hovered dimension draws its name (d3) after its value
+  bool dimensionBoxOpen() const;     // a dimension's value box waits for its value (placed, or double-clicked)
+  void insertDimensionName(int id);  // a click on another dimension while the box is open: its name at the caret
+  void fitDimensionBox();            // the box as wide as its text, centred on its dimension's label
   void filletAt(const Hit& h, double u, double v);
   void trimAt(const Hit& h, double u, double v);
   bool trimPiece(int id, double u, double v, QString& why);  // inside a change; false: nothing changed, why
@@ -412,8 +430,31 @@ class SketchEditor : public QObject, public SketchInput {
   double m_dropU = 0, m_dropV = 0;
   bool dropTarget(int dragged, double u, double v, double& x, double& y);  // sets m_dropPoint / m_dropCurve
   void mirrorSelection(int axisLine);
+  opad::design::MirrorResult mirrorResult() const;  // option mirrorResult, else the remembered sketch/mirrorResult
   void offsetSelection();
   void updateDimensionHandle();
+  void configureDimensionHandle(double x,double y,double dx,double dy);  // the arrow at (x, y) along (dx, dy), the value from the option
+  struct OffsetArrow { double x = 0, y = 0, dx = 1, dy = 0; } m_offsetArrow;  // where the offset's arrow stands, its way
+  // Which side each open chain of the offset goes. Until the arrow is pulled or a value typed they follow the pointer (the
+  // arrow's chain the arrow's side, the others the pointer's); from then on they are held (holdOffsetSides: each open chain's
+  // aim point frozen, the arrow's tip for the arrow's chain, the pointer for the others) and the arrow stays where it is, so
+  // moving the pointer away no longer turns the copy round behind the preview's back. A new selection lets go.
+  using OffsetPlan = std::vector<std::pair<std::vector<int>, double>>;  // each chain's curves, the kernel's signed distance
+  // Held: each open chain's aim (the point whose side it goes to for a positive distance) as it was at the first pull.
+  struct OffsetSides { std::vector<int> sel; std::vector<std::pair<std::vector<int>, std::pair<double, double>>> aim; } m_offsetSides;
+  bool offsetSidesHeld();
+  void holdOffsetSides();
+  // Each chain's distance as the kernel takes it, or (`aimed`) the point whose side it goes to: the two kernel offsets that
+  // tell the side apart (offset_toward) run on the job's worker (resolveOffsetAims), never on a pointer move.
+  struct OffsetAim { std::vector<int> ids; bool closed = false, aimed = false; double distance = 0, tx = 0, ty = 0; };
+  std::vector<OffsetAim> offsetAims(const std::vector<opad::design::OffsetGroup>& groups, double distance);
+  static OffsetPlan resolveOffsetAims(const opad::design::Sketch& sk, const std::vector<OffsetAim>& aims, bool round);
+  std::vector<int> offsetSideKey();  // each open chain's side of its target now: a change asks for a new preview
+  // What the last offset preview was asked for: its selection and sides (offsetSideKey). The pointer turning a side from
+  // those asks for another.
+  struct OffsetPlanned { std::vector<int> sel, key; } m_offsetPlanned;
+  void resetOffsetSides();  // a new offset session: the tool chosen again, an Apply, undo, redo, another sketch
+  std::vector<int> m_boxStart;  // the selection a window started from (Shift/Ctrl keeps it): the Offset chains only what it adds
   void referenceHover();
   void pickReference();
   // The reference a replayed press is on (ClipReplayBench.cpp: a clip's click on a body, found where the clip shows it), which
@@ -453,6 +494,7 @@ class SketchEditor : public QObject, public SketchInput {
   // A click with a modify tool on a curve (TODO 11 wave 3): it toggles the curve, or with the tool's "Select connected
   // chain on click" on (offset by default) the whole connected chain. Per tool: setting it for one left the others alone.
   bool chainOnClick() const;
+  std::vector<int> clickChain(int id) const;  // the curve and what the chain option takes with it
   void pickCurve(int id);
   void applied();  // after an Apply that changed the sketch: the tool asks for its next curves, sources or line
   void refreshImages();
@@ -470,6 +512,7 @@ class SketchEditor : public QObject, public SketchInput {
   JobRunner* m_jobs;
   bool m_active = false, m_modified = false, m_visible = true;
   std::string m_id;
+  int m_nextDim = 1;  // the next document-wide dimension number (d<N>) this session gives
   QString m_name;
   opad::json m_plane;
   opad::json m_initialGeometry;
@@ -489,6 +532,7 @@ class SketchEditor : public QObject, public SketchInput {
   int m_previewRevision=0;
   std::shared_ptr<opad::design::Sketch> m_toolPreview;
   Handle(AIS_InteractiveObject) m_toolPreviewOverlay;
+  std::vector<int> m_previewDrawn;  // the curves the shown preview draws (changed_entities), for the benches
   // Shows it over everything, the X-ray layer too: a picked source's highlight (an edge right above its projection, a
   // face or a body over its outline, seen square to the sketch) and a hover must not hide the preview of what it gives.
   void showToolPreview();
@@ -509,6 +553,20 @@ class SketchEditor : public QObject, public SketchInput {
   bool m_boxSelecting = false;
   bool m_undoPending=false;
   double m_boxU=0,m_boxV=0;
+  // The selection window's shape (option selectShape, remembered as sketch/selectShape): a box between the press and the
+  // pointer, or a lasso along the path the pointer drew (m_lassoPath, sketch coordinates, closed back to its start). Either
+  // way the way it is dragged on screen says the rule: rightwards = wholly inside (window), leftwards = touched (crossing);
+  // a box by where the pointer is now, a lasso by its first few pixels (m_lassoSide: 0 not yet, 1 window, -1 crossing).
+  bool m_lassoing = false;
+  int m_lassoSide = 0;
+  std::vector<std::pair<double,double>> m_lassoPath;
+ public:
+  QString selectShape() const;  // "box" or "lasso"
+  bool lassoing() const { return m_boxSelecting && m_lassoing; }
+  bool windowCrossing() const;  // the window being dragged selects what it touches (else what is wholly inside)
+ private:
+  double screenDx(double du, double dv) const;  // how far a sketch displacement goes to the right on screen, in pixels
+  void startWindow(double u, double v);
   opad::Frame m_frame;
   opad::design::Sketch m_sk;
   opad::design::SolveResult m_solved;
@@ -596,6 +654,7 @@ class SketchEditor : public QObject, public SketchInput {
   QLineEdit* m_dimEdit = nullptr;
   int m_dimEditing = 0;
   bool m_dimFresh = false;
+  int m_dimSelStart = -1, m_dimSelLength = 0, m_dimCaret = 0;  // the box's selection and caret as it lost the keyboard (insertDimensionName)
   QString m_dimShown;  // what the value box started from: committed as it is, it changes nothing (a unit's rounding)
   double m_samplePixelSize=0;
   QTimer m_fillTimer;

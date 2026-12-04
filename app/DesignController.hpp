@@ -46,12 +46,20 @@ class DesignController : public QObject {
   void startSketchOn(const opad::json& plane, const opad::Frame& frame);
 
   void startFeature(const QString& kind);
+  // Lay flat: Align preset to put a picked face (a mesh triangle becomes a fitted flat) face down on the XY plane.
+  void startLayFlat(const std::vector<std::string>& bodies);
   // A new feature with inputs given (picks as their JSON array, values and flags as typed): Paste's Move / copy (UI-129).
   void startFeature(const QString& kind, const std::vector<std::pair<QString, opad::json>>& given);
   void editOp(const std::string& opId);  // a feature or a sketch, rolled back to when it was made
+  // A feature kind edited in a mode of its own instead of the feature panel (Edit point cloud's cloud_edit): editOp hands
+  // such a step to it.
+  void setKindEditor(const std::string& kind, std::function<void(const std::string& opId)> edit) { m_kindEditors[kind] = std::move(edit); }
   // Align for a sketch: the Align form without its bodies, From the sketch's own plane; committed as an edit of the sketch's
   // plane, so the features built on it regenerate. An open sketch is finished first.
   void startSketchAlign(const std::string& sketchId);
+  // Align scan to axes: Align on the mesh body with its first candidate frame (a base flat to XY, a wall's direction to X,
+  // centred), the others a click away in the From plane's row (Next base, Next X, Flip).
+  void startAlignScan(const std::string& body);
   const std::string& aligningSketch() const { return m_alignSketch; }
   // `command`: what the plane is chosen for (its help, the picker's title): New sketch, Align view to plane, Import's drawing.
   void pickSketchPlane(std::function<void(opad::json,opad::Frame)> done,bool positionOrigin=false,const QString& command="design.sketch");
@@ -101,6 +109,12 @@ class DesignController : public QObject {
   bool browserPicked(const std::vector<std::string>& ids);
   bool escape();  // Esc: leaves the plane pick or the feature; false when there was nothing to leave
   bool undoPick();  // Ctrl+Z in a feature's panel: takes back the last pick; false (and says why) when there is none
+  // Align's point pairs (DesignPairs.cpp): the markers drawn now (benches) and whether their points are being resolved.
+  opad::json benchPairMarkers() const { return m_viewport->benchPairMarkers(); }
+  bool pairsResolving() const { return m_pairJob != nullptr; }
+  // A scan's crease offered while a mesh side is hovered in an axis input (benches: what is offered now, null: none).
+  opad::json creaseOffered() const { return m_crease; }
+  bool creaseFitting() const { return m_creaseJob != nullptr || m_creaseTimer.isActive(); }
   void bench();   // OPAD_BENCH_DESIGN
   void benchSketch(std::function<void()> run);  // Sketch1 on XY opened, then run (a bench)
   opad::json recoveryState() const;
@@ -167,6 +181,7 @@ class DesignController : public QObject {
   ParametersDialog* m_params = nullptr;
   ToolPanel* m_parametersPanel = nullptr;
 
+  std::map<std::string, std::function<void(const std::string&)>> m_kindEditors;
   bool m_featureOn = false;
   std::string m_editing;        // feature op being edited (empty: a new one)
   opad::json m_editResult;      // what that feature made when editing began: the preview until an input changes it
@@ -225,6 +240,36 @@ class DesignController : public QObject {
   int m_routeSerial = 0;
   QString m_idlePlane;             // the plane input a click fills while no input is active
   Job* m_idleJob = nullptr;
+  // Point pairs (InputSpec::pairs_with, DesignPairs.cpp): a pick on one side hands over to the other; a click on a picked
+  // point removes its pair; Esc takes back the last pick. Markers at the picked points (resolved on a worker), moved with
+  // the preview; the preview waits for three whole pairs and fits only whole ones.
+  bool pairPicked(const QString& name, const opad::design::InputSpec& in, const opad::json& picks);
+  bool stepBackPair();         // Esc: the last pick of the pairs; false when there is none
+  void refreshPairMarkers();   // the picks changed: resolve their points again
+  void drawPairMarkers();      // the resolved points, the preview's move and the stray pair
+  void pairPreviewed(const opad::json& result);
+  static QString freedomText(const opad::json& free);
+  static QString meshResultText(const opad::json& result);  // Repair / Simplify mesh's report, an uncapped cut  // Align 3-2-1's result "free" in words  // a preview's fit (after its motion is drawn); null: none
+  bool pairsWaiting(opad::json& inputs);  // fewer than three whole pairs: true (and says so); else the uneven tail trimmed
+  // Creases (DesignPairs section "creases"): the hovered side's crease fitted on a worker, drawn as a guide line, taken by a
+  // click on that side; a box over sides gives the line through them.
+  void creaseHover();
+  void clearCrease();
+  QTimer m_creaseTimer;
+  Job* m_creaseJob = nullptr;
+  int m_creaseSerial = 0;
+  std::string m_creaseBody;
+  int m_creaseSide = -1;
+  opad::json m_crease;  // {"fit": ..., "result": ...} for (m_creaseBody, m_creaseSide); null: none
+  Job* m_pairJob = nullptr;
+  int m_pairSerial = 0;
+  opad::json m_pairPoints;  // {"from": [[x,y,z] | null...], "to": [...]}, as picked
+  std::string m_pairPicks;  // the picks they were resolved for
+  int m_pairStray = -1;
+  // A plane or axis fitted on a mesh (FitPick): fitted on a worker, then put into its input with its result.
+  void refitPick(const QString& input, opad::json ref, bool axis);
+  Job* m_fitJob = nullptr;
+  int m_fitSerial = 0;
   int m_idleSerial = 0;
   QString m_nothingToPick;      // the active input has no candidates at all: says so instead of "Pick: …"
   int m_planSerial = 0;

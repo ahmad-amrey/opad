@@ -27,11 +27,15 @@ json ref() {
   value["anyOf"]={{{"required",{"body"}}},{{"required",{"point"}}}};
   return {{"anyOf",{type("string"),value}},{"description","Body UUID or body/face/N, body/edge/N, body/vertex/N (zero-based); structured {body,kind,index,hint}; or a rule {body,kind,select,expect?,ambiguity?} that picks every face/edge/vertex of the body matching the query_entities filters in select (curve, surface, radius_min, radius_max, parallel_to, normal, at_plane, bounds) when the feature is computed, and fails when the count is not expect. Use references from the current document revision."}};
 }
+// A fitted reference (design/fit_refs.cpp): its fields are fit_reference's to describe (this schema is in every plane
+// and axis input of every feature kind).
+json fit_ref(bool){return type("object");}
 json plane() {
   auto frame=object({{"origin",vector(3)},{"x",vector(3)},{"y",vector(3)}},{"origin","x","y"});
-  auto p=object({{"base",choice({"xy","xz","yz"})},{"face",ref()},{"feature",type("string")},{"frame",frame},{"origin",vector(3)},{"normal",vector(3)},{"x",vector(3)}},{},false);
-  p["anyOf"]={{{"required",{"base"}}},{{"required",{"face"}}},{{"required",{"feature"}}},{{"required",{"frame"}}},{{"required",{"origin","normal"}}}};
-  p["description"]="A base plane, a planar face, a construction plane feature, or origin + normal [x,y,z] (x optional: world X laid onto the plane, or world Y when X is the normal). The resolved frame is returned and stored.";
+  auto p=object({{"base",choice({"xy","xz","yz"})},{"face",ref()},{"feature",type("string")},{"frame",frame},{"origin",vector(3)},{"normal",vector(3)},{"x",vector(3)},
+    {"fit",fit_ref(false)},{"result",type("object")}},{},false);
+  p["anyOf"]={{{"required",{"base"}}},{{"required",{"face"}}},{{"required",{"feature"}}},{{"required",{"frame"}}},{{"required",{"origin","normal"}}},{{"required",{"fit"}}}};
+  p["description"]="A base plane, a planar face, a construction plane feature, origin + normal [x,y,z] (x optional: world X laid onto the plane, or world Y when X is the normal), or {fit, result?}: fitted on a mesh or to points (see fit_reference). The resolved frame is returned and stored.";
   return p;
 }
 json sketch_geometry() {
@@ -43,12 +47,12 @@ json sketch_geometry() {
     {"weights",array(type("number"))},{"periodic",type("boolean")},{"start_tangent",vector(2)},{"end_tangent",vector(2)},{"source",type("object")},
     {"equation",object({{"x",type("string")},{"y",type("string")},{"t0",{{"type",{"string","number"}}}},{"t1",{{"type",{"string","number"}}}},{"tolerance",type("number")},{"min_points",type("integer")}},{"x","y"})}},{"type"});
   entity["description"]="p contains stable point IDs: line [start,end], circle [center] plus r, arc [center,start,end] counterclockwise, spline fit points (control poles when degree is given; knots, multiplicities and weights are then optional: uniform, clamped or periodic, weights 1). A fit spline is closed and smooth through its seam with periodic, a repeated first id, or a last point on the first; start_tangent/end_tangent [dx,dy] set an open one's end directions. A spline with equation {x, y (expressions in t and parameters), t0, t1, tolerance mm} is sampled when the sketch is computed; its p may be left out. Coordinates are local to the sketch frame, in mm.";
-  auto constraint=object({{"id",id},{"type",choice({"coincident","horizontal","vertical","parallel","perpendicular","collinear","tangent","equal","concentric","midpoint","symmetric","fix","smooth","curvature","distance","hdistance","vdistance","radius","diameter","angle","arc_length"})},
+  auto constraint=object({{"id",id},{"type",choice({"coincident","horizontal","vertical","parallel","perpendicular","collinear","tangent","equal","concentric","midpoint","symmetric","fix","smooth","curvature","distance","hdistance","vdistance","radius","diameter","angle","arc_length","major_radius","minor_radius"})},
     {"refs",array(id,1)},{"anchors",array(id)},{"value",type("number")},{"expr",type("string")},{"reference",type("boolean")},{"signed",type("boolean")},{"pos",vector(2)}},{"type","refs"});
-  constraint["description"]="refs are point/entity IDs in this sketch. Dimensions require value (numeric initial value) and optionally expr (e.g. width or thickness/2). hdistance/vdistance: [point, point] is the size of the difference, or with signed: true the signed q - p; [point] is its coordinate from the sketch origin, signed.";
+  constraint["description"]="refs are point/entity IDs in this sketch. Dimensions require value (numeric initial value) and optionally expr (e.g. width or thickness/2). hdistance/vdistance: [point, point] is the size of the difference, or with signed: true the signed q - p; [point] is its coordinate from the sketch origin, signed. An ellipse takes major_radius (centre to the end of its major axis) and minor_radius (its r), not radius or diameter.";
   json kinds=json::array();for(const auto& k:design::sketch_shape_kinds())kinds.push_back(k);
-  auto shape=object({{"kind",choice(kinds)},{"picks",array(vector(2))},{"options",type("object")},{"first_id",id}},{"kind"});
-  shape["description"]="Expanded into ordinary points, entities and constraints (the result's id_map lists them per shape). picks are [u,v] in sketch mm. point [p]; line [a,b]; circle [centre] + options.radius|diameter; rect2 [corner,corner]; rect_center [centre,corner]; rect3 [a,b,height point]; rounded_rect [corner,corner] + options.radius (options.center: [centre,corner]); arc3 [start,middle,end]; arc_radius [start,end] + options.radius, direction ccw|cw, large; slot [centre,centre] + options.width; path [points...] + options.closed (default true), fillet (radius at every straight corner), fillets [per point], segments [per segment: line|tangent|tangent_next|signed radius]; offset + options.shape (index of an earlier shape) or entity|entities, distance (+ outward, - inward), round; text [baseline start] + options.text, height, style outline|stroke, weight, align left|center|right. first_id: this shape's ids run consecutively from it.";
+  auto shape=object({{"kind",choice(kinds)},{"picks",array(array({{"type",{"number","string"}}},2,2))},{"options",type("object")},{"first_id",id}},{"kind"});
+  shape["description"]="Expanded into ordinary points, entities and constraints (the result's id_map lists them per shape). picks are [u,v] in sketch mm, numbers or parameter expressions (as are length options), evaluated once. point [p]; line [a,b]; circle [centre] + options.radius|diameter; rect2 [corner,corner]; rect_center [centre,corner]; rect3 [a,b,height point]; rounded_rect [corner,corner] + options.radius (options.center: [centre,corner]); arc3 [start,middle,end]; arc_radius [start,end] + options.radius, direction ccw|cw, large; slot [centre,centre] + options.width; path [points...] + options.closed (default true), fillet (radius at every straight corner), fillets [per point], segments [per segment: line|tangent|tangent_next|signed radius]; offset + options.shape (index of an earlier shape) or entity|entities, distance (+ outward, - inward), round; text [baseline start] + options.text, height, style outline|stroke, weight, align left|center|right. first_id: this shape's ids run consecutively from it.";
   auto out=object({{"points",array(point)},{"entities",array(entity)},{"constraints",array(constraint)},{"shapes",array(shape)},{"images",array(type("object"))},{"patterns",array(type("object"))},{"id_watermark",type("integer")}});
   out["description"]="Every id is unique across the whole sketch: points, entities, constraints, images and patterns share one id space, so point 1 and entity 1 collide (number them e.g. points 1-99, entities 100-199, constraints 200+). An item without an id gets the next free one. shapes are added after the listed items.";
   return out;
@@ -59,9 +63,18 @@ json input_schema(const design::InputSpec& in) {
   else if(in.type=="bool")out=type("boolean");
   else if(in.type=="choice")out=choice(in.choices);
   else if(in.type=="text")out=type("string");
+  else if(in.type=="names"){  // words swapped in names (a mirror's copies)
+    out={{"anyOf",{type("string"),{{"type","object"},{"additionalProperties",type("string")}}}}};
+    out["description"]="Whole words swapped in copy names: \"R=L, Right=Left\" or {\"R\":\"L\"}; also picks the sibling component so named.";}
   else if(in.type=="plane")out=plane();
-  else if(in.type=="axis"){out=object({{"base",choice({"x","y","z"})},{"edge",ref()},{"face",ref()},{"sketch",type("string")},{"entity",type("integer")},{"feature",type("string")},{"direction",vector(3)},{"origin",vector(3)}},{},false);
-    out["description"]="A base axis; a straight or circular edge (its line or centre axis); a face (a cylinder's, cone's or torus's axis, or a planar face's normal); a sketch line {sketch, entity}; a construction axis feature; or written out {direction: [x,y,z], origin?: [x,y,z]}.";}
+  else if(in.type=="region"){  // a region of a point cloud's points (opad/point_cloud.hpp)
+    out=object({{"body",type("string")},{"kind",choice({"region"})},{"vertices",array({{"anyOf",{type("integer"),array(type("integer"),2,2)}}},1)},{"count",type("integer")}},{"body","vertices"});
+    out["description"]="Points of a cloud body by ordinal: {\"body\": <cloud>, \"kind\": \"region\", \"vertices\": [[first, last], ...]} (inclusive ranges), as the cloud command's region action returns.";}
+  else if(in.type=="cloud_edit"){  // the changes of Edit point cloud (opad/cloud_edit.hpp): written by the app's mode
+    out=object({{"base",type("integer")},{"moved",array({{"anyOf",{type("integer"),array(type("integer"),2,2)}}})},{"offsets",type("string")},{"deleted",array({{"anyOf",{type("integer"),array(type("integer"),2,2)}}})},{"added",type("object")},{"strokes",type("integer")}},{},false);
+    out["description"]="Changes made by hand against the cloud as it was (base = its number of points): moved point ranges with their offsets (base64 float32 x y z each, the cloud's frame, mm), deleted ranges, added points {count, xyz, rgb?, normals?, scalar?} (base64) numbered after the cloud's. Made by the app's Edit point cloud mode; {} changes nothing.";}
+  else if(in.type=="axis"){out=object({{"base",choice({"x","y","z"})},{"edge",ref()},{"face",ref()},{"sketch",type("string")},{"entity",type("integer")},{"feature",type("string")},{"direction",vector(3)},{"origin",vector(3)},{"fit",fit_ref(true)},{"result",type("object")}},{},false);
+    out["description"]="A base axis; a straight or circular edge (its line or centre axis); a face (a cylinder's, cone's or torus's axis, or a planar face's normal); a sketch line {sketch, entity}; a construction axis feature; written out {direction: [x,y,z], origin?: [x,y,z]}; or {fit, result?}: fitted on a mesh or to points (see fit_reference).";}
   else if(in.type=="path")out={{"anyOf",{object({{"sketch",type("string")},{"entities",array(type("integer"))}},{"sketch"}),object({{"edges",array(ref(),1)}},{"edges"}),array(ref(),1)}}};
   else if(in.type=="profiles")out=array({{"anyOf",{ref(),object({{"sketch",type("string")},{"at",vector(2)},{"boundary",array(type("integer"))},{"all",type("boolean")}},{"sketch"})}}},in.min_count,in.max_count);
   else if(in.type=="points"){  // a vertex, a sketch point, or a point in space written out (gap log #14)
@@ -70,10 +83,15 @@ json input_schema(const design::InputSpec& in) {
   else if(in.planes){  // To face: a face, a vertex or sketch point (the plane through it parallel to the profile), or a plane
     out=array({{"anyOf",{ref(),plane(),object({{"sketch",type("string")},{"point",type("integer")}},{"sketch","point"})}}},in.min_count,in.max_count);
     out["description"]="A face (\"<body>/face/N\"; curved too), a vertex (\"<body>/vertex/N\") or a sketch point {sketch, point} (the plane through it parallel to the profile), or a plane: {base}, {feature} (a construction plane), {face} or {origin, normal}.";}
+  else if(in.faces){  // fillet and chamfer: a face stands for its sharp edges
+    out=array(ref(),in.min_count,in.max_count);
+    out["description"]="Edges (\"<body>/edge/N\") or faces (\"<body>/face/N\"): a face stands for all of its sharp edges (not seams, nor edges where it meets its neighbour tangentially); an edge given twice or shared by two faces counts once.";}
   else out=array(ref(),in.min_count,in.max_count);
   out["title"]=in.label;
   if(!in.def.is_null())out["default"]=in.def;
-  if(!in.show_if.empty())out["x-active-when"]=in.show_if;
+  if(!in.show_if.empty())out["x-active-when"]=in.show_if;  // "a=x,b=y|z": all of them
+  if(!in.pairs_with.empty())out["description"]=out.value("description",std::string())+" Paired by position with "+in.pairs_with+
+    ": item i and its item i are one pair (as many items in both; three pairs or more).";
   return out;
 }
 json inferred(const std::string& description) {
@@ -103,10 +121,17 @@ json feature_schema(const std::string& kind) {
   for(const auto& input:spec->inputs){out["properties"][input.name]=input_schema(input);
     if(!input.optional && input.def.is_null() && input.show_if.empty())out["required"].push_back(input.name);
     if(!input.optional && input.def.is_null() && !input.show_if.empty()){
-      const auto equal=input.show_if.find('=');const auto key=input.show_if.substr(0,equal),choices=input.show_if.substr(equal+1);json values=json::array();size_t start=0;
-      do{const auto end=choices.find('|',start);const auto value=choices.substr(start,end==std::string::npos?end:end-start);values.push_back(value=="true"?json(true):value=="false"?json(false):json(value));if(end==std::string::npos)break;start=end+1;}while(true);
+      // "a=x,b=y|z": required when every condition holds
+      json properties=json::object(),keys=json::array();size_t from=0;
+      while(true){
+        const auto comma=input.show_if.find(',',from);const auto condition=input.show_if.substr(from,comma==std::string::npos?comma:comma-from);
+        const auto equal=condition.find('=');const auto key=condition.substr(0,equal),choices=condition.substr(equal+1);json values=json::array();size_t start=0;
+        do{const auto end=choices.find('|',start);const auto value=choices.substr(start,end==std::string::npos?end:end-start);values.push_back(value=="true"?json(true):value=="false"?json(false):json(value));if(end==std::string::npos)break;start=end+1;}while(true);
+        properties[key]={{"enum",values}};keys.push_back(key);
+        if(comma==std::string::npos)break;from=comma+1;
+      }
       if(!out.contains("allOf"))out["allOf"]=json::array();
-      out["allOf"].push_back({{"if",{{"properties",{{key,{{"enum",values}}}}},{"required",{key}}}},{"then",{{"required",{input.name}}}}});
+      out["allOf"].push_back({{"if",{{"properties",properties},{"required",keys}}},{"then",{{"required",{input.name}}}}});
     }
   }
   out["description"]=spec->hint;return out;
@@ -122,7 +147,7 @@ json command_schema(const commands::CommandInfo& command,bool live) {
     {"properties",{"node"}},{"import",{"file"}},{"export",{"format","out"}},{"render",{"out"}},{"diff",{"b"}},
     {"annotate",{"anchor","text"}},{"delete_annotation",{"target"}},{"delete",{"target"}},{"rename",{"name"}},{"transform",{"target","matrix"}},{"section",{"origin","normal"}},{"view",{"camera"}},{"param",{"name"}},{"param_delete",{"name"}},
     {"sketch_edit",{"target"}},{"align_sketch",{"target","inputs"}},{"feature",{"kind"}},{"feature_edit",{"target"}},{"drawing_to_sketch",{"layers"}},{"mesh_to_solid",{"body"}},
-    {"query_entities",{"body"}},{"clearance",{"a","b"}},{"feature_schema",{"kind"}},{"sketch_details",{"sketch"}},{"resolve_reference",{"reference"}},{"sketch_tool",{"target","tool"}},
+    {"query_entities",{"body"}},{"clearance",{"a","b"}},{"deviation",{"from","to"}},{"feature_schema",{"kind"}},{"sketch_details",{"sketch"}},{"resolve_reference",{"reference"}},{"fit_reference",{"ref"}},{"scan_axes",{"body"}},{"sketch_tool",{"target","tool"}},
     {"sheet_view",{"sheet"}},{"sheet_item",{"sheet"}},{"sheet_edit",{"target","set"}},{"part_properties",{"set"}},{"related",{"refs"}}
   };
   if(auto it=needed.find(name);it!=needed.end())for(const auto& key:it->second)required.push_back(key);
@@ -157,7 +182,11 @@ json command_schema(const commands::CommandInfo& command,bool live) {
     json kinds=json::array();for(const auto& spec:design::feature_specs())kinds.push_back(spec.kind);
     properties["kind"]=choice(kinds);properties["inputs"]={{"type","object"},{"description","Request feature_schema for this kind before supplying inputs. Unknown input names are rejected."}};
   }
-  if(name=="export")properties["format"]=choice(commands::exporter_formats());
+  if(name=="export"){properties["format"]=choice(commands::exporter_formats());
+    // As validate print takes it (the print check's build_direction).
+    properties["build_direction"]={{"anyOf",{{{"type","string"},{"enum",{"+x","-x","+y","-y","+z","-z"}}},{{"type","array"},{"items",{{"type","number"}}},{"minItems",3},{"maxItems",3}}}},
+                                   {"description",command.args.at("build_direction")}};
+    properties["bed_face"]={{"type",{"string","object"}},{"description",command.args.at("bed_face")}};}
   if(name.starts_with("sheet")){for(const char* key:{"at","place"})if(properties.contains(key)){auto d=properties[key]["description"];properties[key]=vector(2);properties[key]["description"]=d;}
     if(properties.contains("aspects"))properties["aspects"]=array(choice({"start","end","mid","center"}));
     if(name=="sheet_item")properties["refs"]={{"type","array"},{"items",{{"type",{"string","object"}}}},{"maxItems",2},{"description",command.args.at("refs")}};}
@@ -176,6 +205,8 @@ json command_schema(const commands::CommandInfo& command,bool live) {
   if(name=="render"){
     properties["fit"]=type("boolean");properties["ignore_visibility"]=type("boolean");properties["supersample"]={{"type","integer"},{"minimum",1},{"maximum",4}};
     for(const char* key:{"width","height"})properties[key]={{"type","integer"},{"minimum",16},{"maximum",4096}};
+    properties["cloud_color"]=choice({"own","height"});properties["cloud_color"]["description"]=command.args.at("cloud_color");
+    properties["height_plane"]={{"type","object"},{"description",command.args.at("height_plane")}};
   }
   if(live)properties.erase("save");
   auto out=object(properties,required);

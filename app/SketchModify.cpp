@@ -1,4 +1,5 @@
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "DimensionHandle.hpp"
 #include "ShapeInput.hpp"
 #include "SketchGeometryCache.hpp"
@@ -16,10 +17,11 @@
 #include <set>
 
 using namespace opad::design;
+namespace { double& heldSide() {static double side=0;return side;} }  // the bench's held copy, across its phases
 void SketchEditor::benchHandles() {
   setTool("rect");placePrecise("0","0",0);placePrecise("40","30",0);
-  auto phase=std::make_shared<int>(0),ticks=std::make_shared<int>(0);auto* timer=new QTimer(this);timer->setInterval(150);
-  connect(timer,&QTimer::timeout,this,[this,phase,ticks,timer]{try {
+  auto phase=std::make_shared<int>(0),ticks=std::make_shared<int>(0),count=std::make_shared<int>(0);auto* timer=new QTimer(this);timer->setInterval(150);
+  connect(timer,&QTimer::timeout,this,[this,phase,ticks,count,timer]{try {
     auto require=[](bool ok,const char* text){if(!ok)throw opad::Error(text);};
     if(++*ticks>120)throw opad::Error("handle preview timed out");
     if(m_editJob || m_geometryJob || m_toolPreviewTimer.isActive())return;
@@ -69,6 +71,190 @@ void SketchEditor::benchHandles() {
         require(std::fabs(std::fabs(width(true)-width(false))/2-1)<1e-6,"the offset is made again 1 mm off the rectangle");
         require(dimensionText(*now)==units::compact(units::Kind::Length,1),"its label reads 1 mm");
         trace::log("bench: sketch offset relationship: made by the tool, double-click edit 3 -> 1 mm PASS");
+        // A branching set (a T of three lines, picked as one by the chain click) at -2 mm, as in the report: each line is
+        // offset on its own; "the path must be one connected chain" left the tool without a preview.
+        begin_change();const int o=m_sk.add_point(100,0);
+        for(auto [x,y]:std::vector<std::pair<double,double>>{{80,0},{120,0},{100,20}})m_sk.add_line(o,m_sk.add_point(x,y));
+        require(end_change("bench T"),"the T drawn");fitSketch();(*count)=int(m_sk.entities.size());
+        setTool("offset");m_options["distance"]="-2 mm";m_options["corners"]="round";sketchPress(110,0,Qt::NoModifier);
+        // The chain runs on straight through the T's middle (the bar), not into the stem beside it (the report's arch took
+        // the horizontal line next to the leg that carries on down).
+        require(m_sel.size()==2 && chainOnClick(),"the chain click takes the T's bar, both halves, and leaves the stem");
+        // A picked curve clicked again drops that curve alone, with the chain option on (it used to drop the whole chain,
+        // so no single curve could be taken out).
+        sketchPress(90,0,Qt::NoModifier);
+        require(m_sel.size()==1,"a click on a picked half of the bar drops that half alone");
+        sketchPress(100,12,Qt::NoModifier);
+        require(m_sel.size()==2,"the stem, clicked, comes alone: no way on carries on smoothly from it");
+        sketchPress(90,0,Qt::NoModifier);
+        require(m_sel.size()==3,"the dropped half clicked again comes back with its chain");
+        trace::log("bench: sketch offset chain click: the smooth way on at a branch, one curve dropped and taken again PASS");
+        break;
+      }
+      case 9:{
+        require(m_toolPreview && int(m_toolPreview->entities.size())==(*count)+3,"a preview of three offsets, one per line of the T");
+        trace::log("bench: sketch offset of a branching chain: preview shows one offset per chain PASS");
+        // Zoomed in as in the report (2 mm far wider than the arrow, which then lies wholly on the far side of the line), the
+        // pointer below the bar and right of the stem.
+        const auto target=m_frame.to_world(110,0),normal=m_frame.normal();auto eye=target;for(int i=0;i<3;++i)eye[i]+=normal[i]*100;
+        m_viewport->setCameraJson({{"eye",eye},{"target",target},{"up",m_frame.y},{"scale",std::max(1,m_viewport->height())/50.0},{"projection","orthographic"},{"absolute",true}});
+        sketchMove(110,-6,Qt::NoModifier,false);
+        const QPointF foot=m_viewport->widgetPoint(m_frame.to_world(110,0)),two=m_viewport->widgetPoint(m_frame.to_world(110,2));
+        require(QLineF(foot,two).length()>DimensionHandle::kApproach+46,"zoomed in: 2 mm wider than the arrow and its reach");
+        m_options["distance"]="-2 mm";scheduleToolPreview();
+        break;
+      }
+      case 10:case 11:{
+        // Each chain as if picked alone with the pointer where it is: -2 mm puts every copy on the side away from the pointer
+        // (the bar's above it, the stem's left of it), 2 mm every copy on the pointer's side. Only the chain the arrow is on
+        // used to turn round; the stem kept x = 102 for both signs.
+        const bool negative=*phase==11;  // the phase was counted up as this one started
+        require(bool(m_toolPreview),"the preview at either sign");
+        std::vector<std::pair<double,double>> mids;
+        for(const auto& e:m_toolPreview->entities)if(!m_sk.entity(e.id) && e.type==SkEntity::Type::Line) {
+          const SkPoint *a=m_toolPreview->point(e.p[0]),*b=m_toolPreview->point(e.p[1]);mids.push_back({(a->x+b->x)/2,(a->y+b->y)/2});}
+        auto has=[&](double x,double y){return std::any_of(mids.begin(),mids.end(),[&](const auto& m){return std::hypot(m.first-x,m.second-y)<1e-6;});};
+        const double s=negative?-1:1;  // the pointer is below the bar (-y) and right of the stem (+x)
+        require(mids.size()==3 && has(90,-2*s) && has(110,-2*s) && has(100+2*s,10),
+                negative?"at -2 mm every chain's copy lies away from the pointer (the bar's above, the stem's left)":"at 2 mm every chain's copy lies on the pointer's side");
+        trace::log(QString("bench: sketch offset sign: at %1 every chain of the T on the %2 side PASS").arg(negative?"-2 mm":"2 mm",negative?"far":"pointer's"));
+        m_options["distance"]=negative?"2 mm":"-2 mm";scheduleToolPreview();  // the other sign next, then -2 mm again for the pull
+        break;
+      }
+      case 12:{
+        // Without typing first: the pointer goes to the arrow from a way off, a step at a time as a mouse moves, and the
+        // arrow stays put under it (it used to slide along the line and flip over as the pointer crossed it).
+        const QLineF arrow=m_dimensionHandle->arrowLine();
+        QPointF at=arrow.center()+QPointF(110,250);
+        auto moveTo=[&](QPointF p){double u,v;require(m_viewport->planePoint(p,m_frame,u,v),"the pointer off the sketch plane");sketchMove(u,v,Qt::NoModifier,false);};
+        moveTo(at);
+        bool reached=false;QLineF held;
+        for(int step=0;step<60 && !reached;++step) {
+          const QLineF now=m_dimensionHandle->arrowLine();
+          if(m_dimensionHandle->approached(at)) {
+            if(held.isNull())held=now;
+            require(QLineF(now.p1(),held.p1()).length()<0.5 && QLineF(now.p2(),held.p2()).length()<0.5,"the arrow moved away from the approaching pointer");
+          }
+          if(m_dimensionHandle->grips(at) && QLineF(at,now.center()).length()<3){reached=true;break;}
+          const QPointF to=now.center()-at;const double length=std::hypot(to.x(),to.y());
+          at+=length<=8?to:to/length*8;moveTo(at);
+        }
+        require(reached,"the pointer never got onto the offset arrow: it ran away");
+        // Pulled from there (the press through the view, as a real one), the distance follows and the preview with it.
+        const auto before=option("distance");
+        auto send=[&](QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons){
+          QMouseEvent e(type,p,m_viewport->mapToGlobal(p),button,buttons,Qt::NoModifier);QApplication::sendEvent(m_viewport,&e);};
+        send(QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);
+        require(m_dimensionHandle->dragging(),"a press on the arrow pulls it");
+        const QPointF out=arrow.p2()-arrow.p1();const QPointF pull=out/std::max(1.0,std::hypot(out.x(),out.y()))*30;
+        send(QEvent::MouseMove,at+pull,Qt::NoButton,Qt::LeftButton);
+        send(QEvent::MouseButtonRelease,at+pull,Qt::LeftButton,Qt::NoButton);
+        require(option("distance")!=before,"pulling the arrow did not change the distance");
+        break;
+      }
+      case 13:{
+        require(m_toolPreview && int(m_toolPreview->entities.size())==(*count)+3,"the preview after the pull");
+        applyTool();
+        int offsets=0;for(const auto& c:m_sk.constraints)if(c.type==SkConstraint::Type::Offset && c.sources==1)++offsets;
+        require(offsets==3,"three offset relationships, one per line of the T");
+        trace::log("bench: sketch offset arrow: approached and pulled without typing first, three chains applied PASS");
+        // The report's second case: the arrow pulled across its curve to a negative value, then the pointer moved on. The
+        // side was taken again from the pointer (the arrow turned round and slid) while the preview kept the old one, and
+        // Apply made a third. A line of its own, zoomed in, the pointer above it first.
+        begin_change();const int a=m_sk.add_point(200,0),b=m_sk.add_point(240,0);(*count)=m_sk.add_line(a,b);
+        require(end_change("bench line"),"the line drawn");
+        const auto target=m_frame.to_world(220,0),normal=m_frame.normal();auto eye=target;for(int i=0;i<3;++i)eye[i]+=normal[i]*100;
+        m_viewport->setCameraJson({{"eye",eye},{"target",target},{"up",m_frame.y},{"scale",std::max(1,m_viewport->height())/50.0},{"projection","orthographic"},{"absolute",true}});
+        setTool("offset");m_options["distance"]="2 mm";m_options["corners"]="round";
+        sketchMove(220,6,Qt::NoModifier,false);sketchPress(220,0,Qt::NoModifier);sketchMove(220,6,Qt::NoModifier,false);
+        require(m_sel.size()==1,"the line picked alone");
+        break;
+      }
+      case 14:case 15:{
+        // Not pulled yet: the copy goes to the pointer's side, and the preview follows the pointer across the line.
+        const bool below=*phase==16;
+        auto ys=[&]{std::vector<double> out;
+          for(const auto& e:m_toolPreview->entities)if(!m_sk.entity(e.id) && e.type==SkEntity::Type::Line) {
+            const SkPoint *p=m_toolPreview->point(e.p[0]),*q=m_toolPreview->point(e.p[1]);if(std::min(p->x,q->x)>=195 && std::max(p->x,q->x)<=245)out.push_back((p->y+q->y)/2);}
+          return out;};
+        require(bool(m_toolPreview),"the line's preview");
+        const auto now=ys();
+        require(now.size()==1 && std::fabs(now[0]-(below?-2:2))<1e-6,below?"the pointer moved below the line: the preview's copy went below":"the copy above the line, on the pointer's side");
+        if(!below){sketchMove(220,-3,Qt::NoModifier,false);sketchMove(220,-6,Qt::NoModifier,false);require(m_toolPreviewTimer.isActive(),"the pointer crossing the line asks for a new preview");require(!m_toolPreview,"meanwhile Apply no longer commits the old side's preview");}
+        else trace::log("bench: sketch offset side: before a pull the preview follows the pointer across the line PASS");
+        break;
+      }
+      case 16:{
+        // Pulled: the arrow (below the line, pointing down) dragged up across the line, to a negative value.
+        const QLineF arrow=m_dimensionHandle->arrowLine();
+        require(arrow.p2().y()>arrow.p1().y(),"the arrow points down, to the pointer's side");
+        auto send=[&](QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons){
+          QMouseEvent e(type,p,m_viewport->mapToGlobal(p),button,buttons,Qt::NoModifier);QApplication::sendEvent(m_viewport,&e);};
+        const QPointF at=arrow.center(),up=m_viewport->widgetPoint(m_frame.to_world(220,4));
+        send(QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);
+        require(m_dimensionHandle->dragging(),"a press on the arrow pulls it");
+        for(int i=1;i<=6;++i)send(QEvent::MouseMove,at+(QPointF(at.x(),up.y())-at)*i/6.0,Qt::NoButton,Qt::LeftButton);
+        send(QEvent::MouseButtonRelease,QPointF(at.x(),up.y()),Qt::LeftButton,Qt::NoButton);
+        require(m_dimensionHandle->value()<-0.5,"pulled across the line to a negative value");
+        break;
+      }
+      case 17:{
+        auto ys=[&]{std::vector<double> out;
+          for(const auto& e:m_toolPreview->entities)if(!m_sk.entity(e.id) && e.type==SkEntity::Type::Line) {
+            const SkPoint *p=m_toolPreview->point(e.p[0]),*q=m_toolPreview->point(e.p[1]);if(std::min(p->x,q->x)>=195 && std::max(p->x,q->x)<=245)out.push_back((p->y+q->y)/2);}
+          return out;};
+        const double value=m_dimensionHandle->value(),side=-value;  // a negative value: the copy above the line
+        require(bool(m_toolPreview) && ys().size()==1 && std::fabs(ys()[0]-side)<1e-6,"the pull's preview: the copy above the line, where the arrow is");
+        // The pointer wanders off on both sides of the line and along it, away from the arrow: nothing turns round.
+        const QLineF held=m_dimensionHandle->arrowLine();
+        for(auto [u,v]:std::vector<std::pair<double,double>>{{220,-15},{205,-10},{235,12},{228,0.2},{212,-0.2},{220,20}}) {
+          sketchMove(u,v,Qt::NoModifier,false);
+          const QLineF now=m_dimensionHandle->arrowLine();
+          require(QLineF(now.p1(),held.p1()).length()<0.5 && QLineF(now.p2(),held.p2()).length()<0.5,"the arrow moved or turned round after the pull");
+          require(!m_toolPreviewTimer.isActive(),"a pointer move after the pull asked for another preview");
+        }
+        require(ys().size()==1 && std::fabs(ys()[0]-side)<1e-6,"the preview still shows the copy above the line");
+        // Apply computed afresh with the held sides (no ready preview to commit, the shown one still drawn): the job's worker
+        // makes the side of the frozen aims.
+        heldSide()=side;
+        invalidatePreview(true);
+        require(!m_toolPreviewOverlay.IsNull() && !m_toolPreview,"the drawn preview stays while Apply computes afresh");
+        applyTool();
+        break;
+      }
+      case 18:{
+        double made=0;int lines=0;
+        for(const auto& e:m_sk.entities)if(e.id>(*count) && e.type==SkEntity::Type::Line){const SkPoint *p=m_sk.point(e.p[0]),*q=m_sk.point(e.p[1]);if(std::min(p->x,q->x)>=195 && std::max(p->x,q->x)<=245){made=(p->y+q->y)/2;++lines;}}
+        require(lines==1 && std::fabs(made-heldSide())<1e-6,"Apply made the copy the preview showed, above the line");
+        require(m_toolPreviewOverlay.IsNull(),"the old preview is gone with the Apply");
+        trace::log("bench: sketch offset side: after a pull the arrow and the copy stay put as the pointer moves, Apply makes the preview PASS");
+        break;
+      }
+      case 19:{
+        // The rc.35 report: a sketch a hair off its constraints (saved so, as the editor never moves stored points on opening)
+        // comes out of the offset's solve with every point shifted by ~1e-7, and the preview drew every curve dashed, as if the
+        // whole sketch were picked. A rectangle held by horizontals and verticals, its corners then nudged off them (as stored
+        // unsolved: no solve after the nudge), then the line offset.
+        begin_change();
+        {const int a=m_sk.add_point(300,0),b=m_sk.add_point(340,0),c=m_sk.add_point(340,20),d=m_sk.add_point(300,20);
+         const int l[4]={m_sk.add_line(a,b),m_sk.add_line(b,c),m_sk.add_line(c,d),m_sk.add_line(d,a)};
+         for(int i=0;i<4;++i)m_sk.add_constraint(i%2?SkConstraint::Type::Vertical:SkConstraint::Type::Horizontal,{l[i]});
+         require(end_change("bench rectangle"),"the held rectangle drawn");
+         m_sk.point(b)->y+=3e-7;m_sk.point(d)->x+=2e-7;}
+        setTool("offset");m_options["distance"]="2 mm";m_options["corners"]="round";
+        sketchMove(220,-6,Qt::NoModifier,false);sketchPress(220,0,Qt::NoModifier);sketchMove(220,-6,Qt::NoModifier,false);
+        require(m_sel.size()==1,"the line picked alone again");
+        break;
+      }
+      case 20:{
+        require(bool(m_toolPreview),"the nudged sketch's preview");
+        bool shifted=false;
+        for(const auto& p:m_sk.points)if(const auto* q=m_toolPreview->point(p.id))shifted=shifted || q->x!=p.x || q->y!=p.y;
+        require(shifted,"the solve moved the nudged points back (else this step shows nothing)");
+        require(!m_previewDrawn.empty() && std::none_of(m_previewDrawn.begin(),m_previewDrawn.end(),[&](int id){return bool(m_sk.entity(id));}),
+                "the preview draws the offset's copy alone, not every curve the solve shifted by a hair");
+        trace::log("bench: sketch offset preview: a sketch a hair off its constraints, only the copy drawn PASS");
+        setTool("select");
         break;
       }
       default:timer->stop();trace::log("bench: chain selection, automatic offset preview, drag handle, apply and undo PASS");QCoreApplication::exit(0);
@@ -141,14 +327,19 @@ bool SketchEditor::alignClick(double,double) {
   if(!refused.isEmpty())emit status(refused);
   return true;
 }
-void SketchEditor::pickCurve(int id) {
-  const bool picked=std::find(m_sel.begin(),m_sel.end(),id)!=m_sel.end();
+// The curves a click on `id` takes with the tool's chain option: for an offset the chain that runs on smoothly through it
+// (chain_entities: at a T it carries on straight, not into the branch), for the tools that move a shape the whole of what
+// is connected to it.
+std::vector<int> SketchEditor::clickChain(int id) const {
   std::vector<int> ids{id};
-  if(chainOnClick())for(int e:connected_entities(m_sk,{id}))if(e!=id && m_sk.entity(e))ids.push_back(e);
-  if(picked) {  // a picked curve again drops it (its chain with it: re-adding the chain kept it selected for good)
-    const std::set<int> drop(ids.begin(),ids.end());
-    m_sel.erase(std::remove_if(m_sel.begin(),m_sel.end(),[&](int s){return drop.count(s)>0;}),m_sel.end());
-  } else for(int e:ids)if(std::find(m_sel.begin(),m_sel.end(),e)==m_sel.end())m_sel.push_back(e);
+  if(chainOnClick())for(int e:m_tool=="offset"?chain_entities(m_sk,{id}):connected_entities(m_sk,{id}))if(e!=id && m_sk.entity(e))ids.push_back(e);
+  return ids;
+}
+void SketchEditor::pickCurve(int id) {
+  // A picked curve clicked again drops that curve alone, so one can be taken out of a chain (dropping its whole chain
+  // left no way to do that while the chain option was on); a curve not picked brings its chain.
+  if(auto it=std::find(m_sel.begin(),m_sel.end(),id);it!=m_sel.end()){m_sel.erase(it);return;}
+  for(int e:clickChain(id))if(std::find(m_sel.begin(),m_sel.end(),e)==m_sel.end())m_sel.push_back(e);
 }
 bool SketchEditor::modifyClick(double u,double v) {
   if(m_tool=="break_link") {  // a click picks a linked curve, a window several (TODO 11 wave 3, P4); Enter or Apply unlinks them
@@ -186,7 +377,7 @@ bool SketchEditor::modifyClick(double u,double v) {
 bool SketchEditor::applyModify() {
   if(!tools.contains(m_tool))return false;
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const ParamTable params(defs,m_doc->scene.units);const auto table=sketch_parameters(m_sk,params);
     auto length=[&](const char* key,const char* fallback){return table.length(option(key,fallback).toStdString());};
     std::vector<int> ids;for(int id:m_sel)if(m_sk.entity(id))ids.push_back(id);

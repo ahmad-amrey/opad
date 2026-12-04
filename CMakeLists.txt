@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(opad VERSION 0.10.0 LANGUAGES C CXX)
+project(opad VERSION 0.11.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 include(cmake/occt.cmake)
 include(cmake/sim_engines.cmake)  # Eigen, Project Chrono and Netgen for joints, dynamics and structural studies
+include(cmake/mesh_libs.cmake)  # Manifold and meshoptimizer for mesh editing (core/src/mesh)
 find_package(ZLIB REQUIRED)  # 3MF parts are deflated zip entries (core) and its tests write some
 find_package(zstd CONFIG QUIET)  # optional: models embedded in KiCad boards are zstd-compressed (core)
 

@@ -1,4 +1,5 @@
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "SketchGeometryCache.hpp"
 #include "opad/canvas.hpp"
 #include "DimensionHandle.hpp"
@@ -179,25 +180,27 @@ void SketchEditor::runSketchEdit(const QString& label,std::function<void(Sketch&
   const int modelRevision=m_modelRevision;
   const auto solved=std::make_shared<SolveResult>();const auto options=solveOptions();const int session=m_session;
   auto shape=std::make_shared<TopoDS_Compound>();auto prs=std::make_shared<std::shared_ptr<BodyPrs>>();const auto frame=m_frame;
+  const auto drawn=std::make_shared<std::vector<int>>();
   QPointer<SketchEditor> guard(this);
-  m_editJob=m_jobs->async(label,[after,before,solved,options,work,preview,shape,prs,frame](Progress progress){
+  m_editJob=m_jobs->async(label,[after,before,solved,options,work,preview,shape,prs,frame,drawn](Progress progress){
     if(progress.cancelled())return;work(*after);if(progress.cancelled())return;
+    std::optional<Sketch> worked;if(preview)worked=*after;  // what the tool itself did, before the solve's last digits
     after->validate();*solved=solve(*after,options);
     if(!solved->converged)throw opad::Error("the operation conflicts with existing constraints");
     if(preview) {
       BRep_Builder builder;builder.MakeCompound(*shape);
-      std::map<int,const SkEntity*> oldEntities;for(const auto& e:before->entities)oldEntities[e.id]=&e;
-      std::map<int,const SkPoint*> oldPoints,newPoints;for(const auto& p:before->points)oldPoints[p.id]=&p;for(const auto& p:after->points)newPoints[p.id]=&p;
-      for(const auto& e:after->entities) {
+      // What the tool made or reshaped, however little (exact: Align straightening a line by a hundredth in a plan of 30 m),
+      // and what the solve then moved visibly; the rest of the sketch the solve shifted by its last digits is left out.
+      {const auto own=changed_entities(*before,*worked,true),moved=changed_entities(*before,*after);
+       std::set<int> take(own.begin(),own.end());take.insert(moved.begin(),moved.end());
+       for(const auto& e:after->entities)if(take.count(e.id))drawn->push_back(e.id);}
+      for(int id:*drawn) {
         if(progress.cancelled())return;
-        const auto* old=oldEntities.count(e.id)?oldEntities[e.id]:nullptr;
-        bool same=old && old->type==e.type && old->p==e.p && old->r==e.r && old->weights==e.weights;
-        if(same)for(int id:e.p){const auto* p=oldPoints.count(id)?oldPoints[id]:nullptr;const auto* q=newPoints[id];if(!p||!q||p->x!=q->x||p->y!=q->y){same=false;break;}}
-        if(same)continue;const auto edge=entity_edge(*after,e,frame);if(!edge.IsNull())builder.Add(*shape,edge);
+        const auto edge=entity_edge(*after,*after->entity(id),frame);if(!edge.IsNull())builder.Add(*shape,edge);
       }
       Bnd_Box box;BRepBndLib::Add(*shape,box);*prs=BodyPrs::build(*shape,box);
     }
-  },[this,guard,before,after,solved,session,preview,closes,previewRevision,modelRevision,shape,prs](bool ok,const QString& error){
+  },[this,guard,before,after,solved,session,preview,closes,previewRevision,modelRevision,shape,prs,drawn](bool ok,const QString& error){
     if(!guard || !m_active || m_session!=session)return;
     m_editJob=nullptr;m_previewComputing=false;
     // A preview for an older value: shown while the handle is still dragged (the newest one is computed next), but
@@ -224,11 +227,14 @@ void SketchEditor::runSketchEdit(const QString& label,std::function<void(Sketch&
     }
     if(m_modelRevision!=modelRevision)return;
     if(preview){
-      if(!stale){m_toolPreview=after;m_previewSolved=*solved;}
+      if(!stale){m_toolPreview=after;m_previewSolved=*solved;m_previewDrawn=*drawn;}
       m_viewport->removeOverlay(m_toolPreviewOverlay);
       auto overlay=new BodyShape(*shape,*prs);overlay->SetColor(Quantity_Color(.95,.65,.2,Quantity_TOC_sRGB));overlay->SetWidth(2*m_viewport->displayScale());overlay->Attributes()->WireAspect()->SetTypeOfLine(Aspect_TOL_DASH);  // dashed: what Enter would add, apart from the amber references (as the guides draw it)
       m_toolPreviewOverlay=overlay;if(m_visible)showToolPreview();
       if(!stale)emit status(tr("Preview ready. Press Enter or Apply to keep it, or change the values."));return;}
+    // An Apply computed afresh (no preview ready: one still coming, or the shown one no longer what Apply makes): the shown
+    // overlay goes with it, as when a ready preview is committed.
+    m_viewport->removeOverlay(m_toolPreviewOverlay);m_toolPreviewOverlay.Nullify();
     ++m_modelRevision;m_undo.push_back({*before,m_plane,m_frame});m_redo.clear();m_sk=*after;m_solved=*solved;m_modified=true;m_panelFieldsDirty=true;
     m_applyCloses=closes;m_clicks.clear();m_picked.clear();m_sel.clear();applied();rebuild();scheduleFill();toolPrompt();emit changed();
   });
@@ -236,7 +242,7 @@ void SketchEditor::runSketchEdit(const QString& label,std::function<void(Sketch&
 
 bool SketchEditor::placePrecise(const QString& u,const QString& v,int mode) {
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const auto table=sketch_parameters(m_sk,ParamTable(defs,m_doc->scene.units));
     double x=table.length(u.toStdString()),y=mode==2?table.angle(v.toStdString()):table.length(v.toStdString());
     if(mode==2){const double r=x;x=r*std::cos(y);y=r*std::sin(y);}
@@ -468,6 +474,21 @@ void SketchEditor::benchWorkflow() {
     setTool("dimension");m_options["dimensionType"]="arc_length";m_options["reference"]="1";
     const int arc=m_sk.entities.back().id;dimensionClick({Hit::Entity,arc},107,7);placeDimension(116,16);
     require(m_sk.constraints.back().type==SkConstraint::Type::ArcLength && m_sk.constraints.back().reference,"arc length reference from side panel");
+    // An ellipse: a click near the end of its major axis dimensions its major radius, one near the minor axis its minor
+    // radius, and a typed value drives each.
+    setTool("ellipse");placePrecise("130","0",0);placePrecise("150","0",0);placePrecise("130","8",0);
+    int ellipse=0;for(const auto& e:m_sk.entities)if(e.type==SkEntity::Type::Ellipse)ellipse=e.id;
+    require(ellipse!=0,"ellipse drawn");
+    setTool("dimension");m_options["dimensionType"]="auto";m_options["reference"]="0";
+    auto radiusAt=[&](double u,double v,double lu,double lv,const char* value,SkConstraint::Type want,const char* what){
+      dimensionClick({Hit::Entity,ellipse},u,v);placeDimension(lu,lv);
+      require(!m_sk.constraints.empty() && m_sk.constraints.back().type==want,what);
+      m_options["expression"]=value;applyTool();
+    };
+    radiusAt(149,1,160,4,"25 mm",SkConstraint::Type::MajorRadius,"ellipse major radius dimension");
+    radiusAt(131,7.5,134,14,"6 mm",SkConstraint::Type::MinorRadius,"ellipse minor radius dimension");
+    const SkEntity* drawn=m_sk.entity(ellipse);const SkPoint *centre=m_sk.point(drawn->p[0]),*tip=m_sk.point(drawn->p[1]);
+    require(std::fabs(std::hypot(tip->x-centre->x,tip->y-centre->y)-25)<1e-6 && std::fabs(drawn->r-6)<1e-6,"ellipse radii driven by their dimensions");
     const auto camera=m_viewport->cameraJson();
     QCoreApplication::processEvents();
     m_viewport->grabImage().save(qEnvironmentVariable("OPAD_BENCH_SKETCH_WORKFLOW")+".viewport.png");
@@ -534,6 +555,7 @@ void SketchEditor::invalidatePreview(bool keepOverlay) {
   if(!m_toolPreview)return;m_toolPreview.reset();rebuild();
 }
 void SketchEditor::applied() {
+  resetOffsetSides();  // the next offset (Shift kept the tool) takes its sides from the pointer again
   if(m_tool=="mirror")m_options["mirrorStage"]="seed";  // the next curves to mirror, then their line
   if(m_tool=="image_calibrate"){m_options.remove("knownDistance");m_calibrateShown.clear();}  // the next two clicks show their own distance
   if(sketchkeys::referenceTool(m_tool.toStdString()) && !m_sources.isEmpty()){m_sources.clear();emit workflowChanged();}  // the next sources
@@ -564,15 +586,28 @@ void SketchEditor::scheduleToolPreview() {
 void SketchEditor::updateDimensionHandle() {
   if(!m_active || !m_visible || m_tool!="offset" || m_sel.empty()){m_dimensionHandle->hide();return;}
   if(m_dimensionHandle->interacting())return;
+  auto selected=[&](int id){return std::find(m_sel.begin(),m_sel.end(),id)!=m_sel.end() && m_sk.entity(id);};
+  // Pulled or typed (holdOffsetSides): the arrow stays where it is, on its chain's copy, whatever the pointer does.
+  if(offsetSidesHeld() && selected(m_offsetAnchor))  // also when shown again (the sketch hidden meanwhile): from where it stood
+    return configureDimensionHandle(m_offsetArrow.x,m_offsetArrow.y,m_offsetArrow.dx,m_offsetArrow.dy);
+  // The pointer on its way to the arrow or its box (or over the curve at the arrow's foot): the handle stays where it is.
+  // Following the pointer, its foot slid along the curve and, with a negative distance, the arrow sat on the far side and
+  // flipped over as the pointer crossed the curve: it ran away from the mouse until a typed value froze it.
+  if(m_inView && m_haveCursor && m_dimensionHandle->isVisible() && selected(m_offsetAnchor) &&
+     m_dimensionHandle->approached(m_viewport->widgetPoint(m_frame.to_world(m_lastU,m_lastV))))
+    return configureDimensionHandle(m_offsetArrow.x,m_offsetArrow.y,m_offsetArrow.dx,m_offsetArrow.dy);
   // The arrow goes to the selected curve under the pointer and stays on it after the pointer leaves it (on its way to
   // the arrow): falling back to the first selected curve made the arrow jump back there, so only that edge could be
   // pulled.
-  auto selected=[&](int id){return std::find(m_sel.begin(),m_sel.end(),id)!=m_sel.end() && m_sk.entity(id);};
   if(m_hover.kind==Hit::Entity && selected(m_hover.id))m_offsetAnchor=m_hover.id;
   if(!selected(m_offsetAnchor)){m_offsetAnchor=0;for(int id:m_sel)if(m_sk.entity(id)){m_offsetAnchor=id;break;}}
   const SkEntity* entity=m_offsetAnchor?m_sk.entity(m_offsetAnchor):nullptr;
   if(!entity || entity->p.empty())return;
   const auto* a=m_sk.point(entity->p.front());if(!a)return;
+  // The chain the arrow is on (offset_groups: each chain of the selection is offset on its own): a closed one (a loop, a
+  // circle) grows outward for a positive distance, an open one offsets to one side.
+  OffsetGroup chain;
+  for(auto& g:offset_groups(m_sk,m_sel))if(std::find(g.ids.begin(),g.ids.end(),m_offsetAnchor)!=g.ids.end()){chain=std::move(g);break;}
   double x=a->x,y=a->y,dx=1,dy=0;
   if(entity->type==SkEntity::Type::Circle || entity->type==SkEntity::Type::Arc){
     const double angle=m_haveCursor?std::atan2(m_cursor.v-y,m_cursor.u-x):0.;dx=std::cos(angle);dy=std::sin(angle);
@@ -589,21 +624,23 @@ void SketchEditor::updateDimensionHandle() {
       }
     }
     // A closed chain grows outward for a positive distance whichever way its curves run: point the arrow outward.
-    std::vector<std::pair<std::pair<double,double>,std::pair<double,double>>> loop;std::map<int,int> ends;
-    for(int id:m_sel)if(const auto* e=m_sk.entity(id)) {
-      if(e->type==SkEntity::Type::Line || e->type==SkEntity::Type::Arc || e->type==SkEntity::Type::Spline){
-        const int first=e->type==SkEntity::Type::Arc?e->p[1]:e->p.front(),last=e->type==SkEntity::Type::Arc?e->p[2]:e->p.back();++ends[first];++ends[last];}
-      const auto pts=sampled(*e);for(size_t i=1;i<pts.size();++i)loop.push_back({pts[i-1],pts[i]});
-    }
-    const bool closed=!ends.empty() && std::all_of(ends.begin(),ends.end(),[](const auto& end){return end.second%2==0;});
-    if(closed) {
+    std::vector<std::pair<std::pair<double,double>,std::pair<double,double>>> loop;
+    for(int id:chain.ids)if(const auto* e=m_sk.entity(id)){const auto pts=sampled(*e);for(size_t i=1;i<pts.size();++i)loop.push_back({pts[i-1],pts[i]});}
+    if(chain.closed) {
       const double probe=std::max(1e-9,0.25*tol());const double qx=x+dx*probe,qy=y+dy*probe;bool inside=false;
       for(const auto& [a,b]:loop)if((a.second>qy)!=(b.second>qy) && qx<a.first+(qy-a.second)*(b.first-a.first)/(b.second-a.second))inside=!inside;
       if(inside){dx=-dx;dy=-dy;}
     }
   }
+  // An open selection offsets to one side only (offset_side): the arrow points to the side the pointer is on and a positive
+  // distance goes that way. A closed one (a loop, a circle) keeps its arrow outward.
+  if(!chain.closed && m_haveCursor && (m_cursor.u-x)*dx+(m_cursor.v-y)*dy<0){dx=-dx;dy=-dy;}
+  configureDimensionHandle(x,y,dx,dy);
+}
+void SketchEditor::configureDimensionHandle(double x,double y,double dx,double dy) {
+  m_offsetArrow={x,y,dx,dy};
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const auto text=option("distance","5 mm");const double value=sketch_parameters(m_sk,ParamTable(defs,m_doc->scene.units)).length(text.toStdString());
     opad::Vec3 direction;for(int i=0;i<3;++i)direction[i]=m_frame.x[i]*dx+m_frame.y[i]*dy;
     m_dimensionHandle->configure(m_frame.to_world(x,y),direction,value,text);

@@ -27,7 +27,7 @@ struct InputSpec {
   std::string name;   // key in the op's "inputs"
   std::string label;  // English source text; the app translates
   // length | angle | number | count: expression or number
-  // bool | choice | text
+  // bool | choice | text | names (words to swap: "R=L, Right=Left" or {"R": "L"}; a mirror's name_map)
   // bodies | faces | edges: lists of references ({"body":node,"kind":..,"index":N,"hint":{..}})
   // profiles: [{"sketch":id,"at":[u,v],...}] regions of sketches   path: {"sketch":id} or edges
   // plane: {"base":"xy|xz|yz"} | {"face":ref} | {"feature":id}     axis: {"base":"x|y|z"} | {"edge":ref} | {"sketch":id,"entity":n} | {"feature":id}
@@ -35,12 +35,16 @@ struct InputSpec {
   std::string type;
   json def;                          // default value
   std::vector<std::string> choices;  // for "choice"
-  std::string show_if;               // "other=value[|value]": only shown (and used) then
+  std::string show_if;               // "other=value[|value]": only shown (and used) then; "a=x,b=y|z": all of them hold
   bool optional = false;
   int min_count = 1;                 // selections: how many picks at least (0 with optional)
   int max_count = 0;                 // 0 = any number
   bool advance = false;              // selections: the first pick moves on to the next input (more: its box again)
   bool planes = false;               // faces: origin and construction planes are offered beside them (To face)
+  bool faces = false;                // edges: a face may be picked too and stands for its sharp edges (fillet, chamfer)
+  // points: picked in turn with this input, one each, as pairs by position (Align's point pairs: from_points[i] goes onto
+  // to_points[i]); the panel lists the pairs.
+  std::string pairs_with;
 };
 
 struct FeatureSpec {
@@ -103,6 +107,16 @@ using Cancel = std::function<bool()>;
 // every affected later op are computed. `strict`: an error in one of the *new* ops throws instead of being
 // recorded, so a wrong input never reaches the document; so does a plan that changes a locked body (locked_change).
 Plan plan_ops(const Document& doc, std::vector<json> new_ops, bool strict = true, const Cancel& cancel = {});
+// While one lives on this thread, strict plans record a failing new op (and a parameter it breaks) as non-strict ones do
+// instead of throwing; locked bodies still refuse. model_batch's validate "final" checks the batch's end state instead.
+class DeferErrors {
+ public:
+  DeferErrors();
+  ~DeferErrors();
+  DeferErrors(const DeferErrors&) = delete;
+  DeferErrors& operator=(const DeferErrors&) = delete;
+  static bool active();
+};
 // Recomputes whatever is out of date (after a merge, a hand edit, a tombstone). An empty plan = up to date.
 Plan plan_regenerate(const Document& doc, bool force = false, const Cancel& cancel = {});
 json commit(Document& doc, Plan&& plan, const std::string& author = {});
@@ -164,6 +178,14 @@ std::vector<json> rename_param_ops(const Document& doc, const std::string& from,
 std::vector<std::string> param_users(const Document& doc, const std::string& name);
 // Frame of a plane input ({"base":..} | {"face":ref} | {"feature":id}) in the given state.
 Frame resolve_plane(const Document& doc, const Scene& scene, const json& plane);
+// A fitted reference ({"fit": {...}}: a plane, line or axis estimated from a mesh body or from points, design/fit_refs.cpp)
+// with its "result" filled in (fitted on the caller's thread: a worker), as a plane (`as` "plane") or an axis ("axis"), plus
+// "world": the result in world coordinates now, for showing (never stored). Throws when it does not fit.
+json fit_reference(const Document& doc, const Scene& scene, json ref, const std::string& as, const Cancel& cancel = {});
+// The candidates for standing a mesh body (a scan) on the main axes: its bases (flats, or the principal axes when it has
+// none) with their quality and X directions, and the Align inputs for the first one (fit "scan_axes", frame matched).
+// `x`: "outline" (X squared to the outline's minimum-area rectangle, its size and turn in each base's "outline") or "walls".
+json scan_axes_report(const Document& doc, const Scene& scene, const std::string& body, const Cancel& cancel = {}, const std::string& x = "outline");
 // A plane chosen now for a sketch whose component has moved since it was made, as its op keeps it: where it was made
 // (its frame and world points and directions moved back by sketch.moved; TODO 11 UI-33). Unchanged otherwise.
 json plane_as_made(const SketchItem& sketch, json plane);
@@ -171,11 +193,18 @@ json plane_as_made(const SketchItem& sketch, json plane);
 // inputs say, all but "bodies" (from/to point, line or plane, motion, flip, offset, angle). Two planes lie flush (Flip:
 // facing). It stays linked to the plane or face it was aligned onto, or to its own support when it moved within it;
 // otherwise it is fixed in the world.
+// Where each point reference is in the world (vertices, mesh and cloud nodes, sketch points, points written out), as Align's
+// point pairs take them; null for one that does not resolve. Reads meshes: workers only.
+json point_positions(const Document& doc, const Scene& scene, const json& refs, const Cancel& cancel = {});
 json align_sketch_plane(const Document& doc, const Scene& scene, const std::string& sketch, const json& inputs, Frame* world = nullptr);  // world: the frame it takes
 // Whether an input is in use for these inputs (its show_if holds).
 bool input_active(const InputSpec& in, const json& inputs);
 // A frame as results report it (TODO 10 B3): origin, x, y and the normal (x cross y).
 json frame_result(const Frame& frame);
+// A rule selector's filters ("select") with their expressions evaluated: lengths (radius_min/max, length_min/max,
+// at_plane's value, bounds' coordinates) in mm, areas (area_min/max) in mm²; numbers and nulls stay as they are. Rules
+// written with parameters follow them: the feature matches again when one changes. Throws for one that does not evaluate.
+json evaluate_rule_filters(const ParamTable& params, const json& filters);
 // A reference with its geometric fingerprint, which lets it survive a change of the body's topology.
 json make_ref(const Document& doc, const Scene& scene, const Ref& ref);
 // Feature inputs with a hint added to every face/edge/vertex reference that has none (the app picks plain

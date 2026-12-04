@@ -34,6 +34,7 @@ QHash<QString, QString>& table() {
       {"tracking", R"(<path d="M3 12h18M12 3v18" stroke-dasharray="2 3"/><circle cx="12" cy="12" r="3"/>)"},
       {"drawing", R"(<path d="M4 3h12l4 4v14H4zM16 3v5h4"/><path d="M7 17l3-6 6 6z"/>)"},
       {"mesh", R"(<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8M12 4v8M4 8l8 12 8-12"/>)"},
+      {"pointCloud", R"(<circle cx="5" cy="16" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="17" r="1.15" fill="currentColor" stroke="none"/><circle cx="13" cy="17.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="17" cy="16.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="20" cy="14.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="7.5" cy="13" r="1.15" fill="currentColor" stroke="none"/><circle cx="11.5" cy="13.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.5" cy="13" r="1.15" fill="currentColor" stroke="none"/><circle cx="19" cy="10.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="6.5" cy="9" r="1.15" fill="currentColor" stroke="none"/><circle cx="10.5" cy="9.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="8.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="5.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="13" cy="5" r="1.15" fill="currentColor" stroke="none"/>)"},  // a point cloud body: dots in a cloud's shape
       {"grid", R"(<rect x="3" y="3" width="18" height="18"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>)"},
       {"section", R"(<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M2 15L22 5" stroke-dasharray="3 2"/>)"},
       {"isolate", R"(<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>)"},
@@ -43,6 +44,7 @@ QHash<QString, QString>& table() {
       {"radius", R"(<circle cx="12" cy="12" r="9"/><path d="M12 12l6.4-6.4"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>)"},
       {"bbox", R"(<rect x="4" y="8" width="12" height="12" stroke-dasharray="3 2"/><path d="M4 8l4-4h12v12l-4 4M16 8l4-4"/>)"},
       {"interference", R"(<rect x="3" y="3" width="12" height="12"/><rect x="9" y="9" width="12" height="12"/><path d="M9 11l4 4M11 9l4 4" stroke-width="1.2"/>)"},
+      {"deviation", R"(<path d="M3 17c3-1 4-6 7-6s4 5 7 5 3-3 4-4"/><path d="M3 12c3 0 5-5 9-5s5 3 9 3" stroke-dasharray="2 2"/><path d="M8 20v-3M15 20v-4"/>)"},
       {"printcheck", R"(<path d="M9 3h6v4l-3 3-3-3z"/><path d="M4 21h16M6 18h12M8 15h8"/>)"},
       {"pen", R"(<path d="M4 20l1-5L17 3l4 4L9 19zM14 6l4 4M5 15l4 4"/>)"},
       {"eraser", R"(<path d="M3 14l10-10 8 8-9 9H9zM7 10l8 8M12 21h9"/>)"},
@@ -72,6 +74,8 @@ QHash<QString, QString>& table() {
       {"min", R"(<path d="M5 12h14"/>)"},
       {"max", R"(<rect x="5" y="5" width="14" height="14"/>)"},
       {"flip", R"(<path d="M12 3v18M9 8L4 12l5 4zM15 8l5 4-5 4z"/>)"},
+      {"aiMark", R"(<path d="M12 3 C12.6 7.2 14.8 9.4 19 10 C14.8 10.6 12.6 12.8 12 17 C11.4 12.8 9.2 10.6 5 10 C9.2 9.4 11.4 7.2 12 3 Z"/><path d="M19 16v5M16.5 18.5h5"/>)"},
+      {"aiMarkSolid", R"(<path d="M12 3 C12.6 7.2 14.8 9.4 19 10 C14.8 10.6 12.6 12.8 12 17 C11.4 12.8 9.2 10.6 5 10 C9.2 9.4 11.4 7.2 12 3 Z" fill="currentColor"/>)"},
       {"warning", R"(<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 18h.01"/>)"},
       {"check", R"(<path d="M5 12l5 5L20 7"/>)"},
       {"issue", R"(<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>)"},
@@ -120,6 +124,11 @@ QHash<QString, QString>& table() {
       {"scale", R"(<rect x="3" y="11" width="10" height="10"/><path d="M8 7V3h13v13h-4" opacity=".6"/><path d="M13 11l6-6M15 5h4v4"/>)"},
       {"combine", R"(<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/><path d="M12 6.8a6 6 0 0 1 0 10.4 6 6 0 0 1 0-10.4z" fill="currentColor" fill-opacity=".4"/>)"},
       {"split", R"(<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M2 17L22 7" stroke-dasharray="3 2"/>)"},
+      {"splitParts", R"(<path d="M2 9l5-2.5 5 2.5v5l-5 2.5-5-2.5z"/><path d="M13 6l4.5-2.2L22 6v4.5l-4.5 2.2L13 10.5z" opacity=".6"/><path d="M15 15l3 3M18 15v3h-3" opacity=".8"/>)"},
+      {"dropToBed", R"(<path d="M7 3h10v8H7z"/><path d="M12 13v5M9.5 15.5L12 18l2.5-2.5"/><path d="M2 21h20"/>)"},
+      {"layFlat", R"(<path d="M5 6l6-3 5 6-6 3z" opacity=".55"/><path d="M4 15l8-3 8 3-8 3z"/><path d="M14 4.5a6 6 0 0 1 5 5M19 9.5l.5-2.5M19 9.5l-2.4-.8"/><path d="M2 21h20"/>)"},
+      {"meshRepair", R"(<path d="M3 15l5-9 5 9z"/><path d="M8 6l5 9 5-9z" opacity=".55" stroke-dasharray="2 1.5"/><path d="M15 21l6-6M18 14.5l3.5 3.5"/>)"},
+      {"meshSimplify", R"(<path d="M3 12l4-7 4 7-4 7z"/><path d="M7 5l4 7M7 19l4-7M3 12h8" opacity=".55"/><path d="M14 12h7M18 9l3 3-3 3"/>)"},
       {"mirror", R"(<path d="M12 2v20" stroke-dasharray="3 2"/><path d="M9 6L3 18h6z"/><path d="M15 6l6 12h-6z" opacity=".55"/>)"},
       {"patternRect", R"(<rect x="3" y="3" width="6" height="6"/><rect x="15" y="3" width="6" height="6" opacity=".55"/><rect x="3" y="15" width="6" height="6" opacity=".55"/><rect x="15" y="15" width="6" height="6" opacity=".55"/>)"},
       {"patternCirc", R"(<circle cx="12" cy="12" r="8" stroke-dasharray="2 3" opacity=".5"/><circle cx="12" cy="4" r="2.2"/><circle cx="19" cy="16" r="2.2" opacity=".55"/><circle cx="5" cy="16" r="2.2" opacity=".55"/>)"},
@@ -287,6 +296,10 @@ struct PathParser {
         QPointF p1 = (lastCmd.toUpper() == 'S' || lastCmd.toUpper() == 'C') ? cur * 2 - lastCtrl : cur;
         QPointF p2 = pt(a, b), p3 = pt(c2, d2);
         path.cubicTo(p1, p2, p3); lastCtrl = p2; cur = p3;
+      } else if (u == 'Q') {  // the quadratic curves of Simulate's pictures (SimPictures)
+        if (!number(a) || !number(b) || !number(c2) || !number(d2)) break;
+        QPointF p1 = pt(a, b), p2 = pt(c2, d2);
+        path.quadTo(p1, p2); cur = p2;
       } else if (u == 'A') {
         int large, sweep;
         if (!number(a) || !number(b) || !number(c2) || !flag(large) || !flag(sweep) || !number(e) || !number(f)) break;
@@ -410,6 +423,12 @@ class LazyIcon : public QIconEngine {
 }  // namespace
 
 namespace icons {
+
+QPainterPath svgPath(const QString& d) {
+  PathParser parser{d};
+  parser.parse();
+  return parser.path;
+}
 
 IconTable::IconTable(std::initializer_list<std::pair<const char*, const char*>> rows) {
   for (const auto& [name, markup] : rows) {

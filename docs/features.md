@@ -25,7 +25,8 @@ AI agents through a headless CLI, a Python module and a stdio MCP server. The de
 navigation presets familiar to users of other CAD tools (Fusion-style, SOLIDWORKS-style, Onshape-style, Blender-style).
 
 Both MCP servers ship an agent guide (source: `core/res/agent_guide.md`, compiled into the binaries) as the
-resource `opad://guide/agent`; live `live_diagnostics` returns it with `include_guide: true`. It covers units and
+resource `opad://guide/agent`, each section also as `opad://guide/agent#<id>`; live `live_diagnostics` lists the
+sections with `include_guide: true` and returns one with `guide_section: "<id>"` (`"all"`: the whole guide). It covers units and
 expressions, base-plane frames, sketch geometry, profiles, references, feature conventions, what `body_ids`
 holds per feature kind and batch references.
 
@@ -95,6 +96,12 @@ intended one.
 bounding boxes first, exact Booleans only on candidates) and 3D printing (overhangs against a build direction,
 thin walls, thin features, build-plate contact). The desktop's Inspect tab (Review and Design) has both as Interference
 and Print check, listing findings in the tool panel; clicking one highlights the bodies and their overlap, or the faces.
+
+`deviation` compares two bodies' surfaces: a 3D scan against the CAD rebuilt from it, a printed part against its design,
+or two revisions. Every sampled point of the measured body gets its signed distance to the reference (material added or
+missing), with statistics (mean, median, RMS, percentiles, the share within tolerance), a histogram and the worst spots,
+optionally both ways and after a best fit (ICP). The desktop's Inspect > Deviation shows it as a colour map on the body,
+with a probe, pinned values at the worst spots, and the best fit as a preview to accept.
 
 Live write tools take `verbosity: "compact"` for replies that list only what that command changed.
 
@@ -327,7 +334,7 @@ switches to Design with those picks. Solid > History has Edit feature with Suppr
 arrow (for the marker selected on the timeline); Construct has Origin planes and axes (shown over a model, picked only
 in New sketch's plane step); the View tabs have Named views, Rendering and Panels dropdowns. The menu bar: File, Edit,
 View, Insert (Import, Link as asset, KiCad, canvases and their submenus), Inspect (measuring, notes, Compare), Design,
-Sketch (while sketching), Version, Tools (AI integration, Agent activity, File types), Help.
+Sketch (while sketching), Version, Tools (AI assistants, AI activity, Stop AI work, File types), Help.
 Annotations are created and edited inline, with type selection and comment threads. Set your display
 name in Settings to identify new annotations, comments and design operations.
 Drag a note's title to move its card without changing the document; the card stays attached to its
@@ -679,8 +686,11 @@ git config diff.opad.cachetextconv true
 The desktop program does all of this for you: the git chip in the status bar (branch, untracked / uncommitted /
 conflict, ahead and behind its upstream, "not in git", "git not found") has **Set up repository…**, which runs
 `git init -b main` when needed, writes the `.gitattributes` line above (plus `assets/**` in Git LFS when git-lfs is
-installed, with `.opad` files kept out of LFS), a `.gitignore` for temporary saves, portable data, caches and recovery
-snapshots, runs `git lfs install --local`, and points this clone's `merge.opad.driver`, `diff.opad.textconv` (with
+installed, with `.opad` files kept out of LFS), a `.gitignore` (offered checked; **Customise** lists its groups: exported
+models, exported drawings, rendered images, OPAD's temporary saves and caches, system clutter, and, off by default,
+simulation results; an existing `.gitignore` keeps its own lines and gets a marked OPAD block, the dialog showing what
+it adds; the files a document links stay tracked whatever their type, through `!/<path>` lines OPAD keeps in a second
+block as they are linked, moved, packed or removed), runs `git lfs install --local`, and points this clone's `merge.opad.driver`, `diff.opad.textconv` (with
 `diff.opad.cachetextconv`) and `difftool.opad.cmd` at the running installation (`opad.managed=true`; OPAD rewrites them
 when that installation has moved), so `git difftool -t opad` opens two versions in OPAD's Compare. A clone whose
 `.gitattributes` asks for `merge=opad` but has no driver configured shows "set up merging" on the chip and a banner

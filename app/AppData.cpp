@@ -21,6 +21,8 @@ void use(const QString& programDir) {
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
   if (qEnvironmentVariableIsEmpty("OPAD_CACHE_DIR")) qputenv("OPAD_CACHE_DIR", QDir::toNativeSeparators(dir + "/cache").toLocal8Bit());
+  // Solver packs installed from Simulate (opad/sim/engine_packs.hpp, which reads it as UTF-8) travel with the folder too.
+  if (qEnvironmentVariableIsEmpty("OPAD_ENGINES_DIR")) qputenv("OPAD_ENGINES_DIR", QDir::toNativeSeparators(dir + "/engines").toUtf8());
 }
 
 namespace {
@@ -66,6 +68,13 @@ QString adoptOldPortable(const QString& programDir, QSettings& settings, const Q
     if (!QFileInfo::exists(target)) copyTree(sub.absoluteFilePath(), target);
   }
   return file;
+}
+
+int removeMovedAside(const QString& programDir) {
+  int removed = 0;
+  for (const QFileInfo& f : QDir(programDir).entryInfoList({"opad-cli.exe.*.old"}, QDir::Files))
+    if (QFile::remove(f.absoluteFilePath())) ++removed;  // still running: Windows refuses
+  return removed;
 }
 
 }  // namespace appdata

@@ -73,7 +73,8 @@ TEST(a_paste_puts_the_base_point_where_asked_with_new_ids) {
   const SkConstraint& width = d.sk.constraints[constraints + 4];
   const SkConstraint& height = d.sk.constraints[constraints + 5];
   CHECK(width.type == T::Distance && width.pos[0] == 120 && width.pos[1] == 45 && width.expr.empty());
-  CHECK(height.expr == "d" + std::to_string(width.id) + " / 2");
+  CHECK(width.num > 0 && height.num > 0 && width.num != height.num);  // the copies take new document-wide names
+  CHECK(height.expr == dimension_name(width) + " / 2");
   CHECK(height.pos[0] == 0 && height.pos[1] == 0);  // never placed: still beside what it measures
   const auto result = solve(d.sk);
   CHECK(result.converged);

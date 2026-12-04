@@ -21,6 +21,7 @@
 #include <Select3D_SensitiveEntity.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS.hxx>
+#include <TopExp_Explorer.hxx>
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -36,10 +37,62 @@
 #include "opad/geometry.hpp"
 #include "opad/design/sketch.hpp"
 #include "opad/design/sketch_geom.hpp"
+#include <algorithm>
+#include <functional>
 #include <unordered_map>
 
 namespace {
 Quantity_Color occ(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
+
+// A sketch's curves for its wire: every edge as sketch_edges(sk, frame, true) lists them (a pick names an edge by that
+// ordinal, as node_world_shape counts it), then its points; `construction` holds the ordinals of construction curves.
+struct SketchCurves {
+  TopoDS_Compound shape;
+  std::vector<int> construction;
+  bool any = false;
+};
+SketchCurves sketchCurves(const opad::design::Sketch& sk, const opad::Frame& frame, const std::function<bool()>& cancelled = {}) {
+  SketchCurves out;
+  BRep_Builder b;
+  b.MakeCompound(out.shape);
+  int ordinal = 0;
+  for (const auto& e : sk.entities) {
+    if (cancelled && cancelled()) return out;
+    const TopoDS_Edge edge = opad::design::entity_edge(sk, e, frame);
+    if (edge.IsNull()) continue;
+    if (e.construction) out.construction.push_back(ordinal);
+    ++ordinal;
+    b.Add(out.shape, edge);
+    out.any = true;
+  }
+  for (const auto& e : sk.entities)
+    if (e.type == opad::design::SkEntity::Type::Point)
+      if (const auto* p = sk.point(e.p.empty() ? 0 : e.p[0])) {
+        const opad::Vec3 w = frame.to_world(p->x, p->y);
+        b.Add(out.shape, BRepBuilderAPI_MakeVertex(gp_Pnt(w[0], w[1], w[2])).Vertex());
+        out.any = true;
+      }
+  return out;
+}
+
+// Construction curves drawn dashed (BodyPrs::solidLines / dashedLines) from the per-edge samples a line-only body keeps;
+// `boundaries` stays whole for the hover and the glows. Nothing to split: drawn as before.
+void splitConstruction(BodyPrs& prs, const std::vector<int>& construction) {
+  if (construction.empty()) return;
+  std::vector<gp_Pnt> solid, dashed;
+  for (const auto& [ordinal, samples] : prs.curves) {
+    auto& into = std::binary_search(construction.begin(), construction.end(), ordinal) ? dashed : solid;
+    for (size_t j = 1; j < samples->size(); ++j) { into.push_back((*samples)[j - 1]); into.push_back((*samples)[j]); }
+  }
+  auto array = [](const std::vector<gp_Pnt>& points) {
+    Handle(Graphic3d_ArrayOfSegments) lines = new Graphic3d_ArrayOfSegments(int(points.size()));
+    for (const auto& point : points) lines->AddVertex(point);
+    return lines;
+  };
+  if (dashed.empty()) return;
+  prs.dashedLines = array(dashed);
+  if (!solid.empty()) prs.solidLines = array(solid);
+}
 }  // namespace
 
 // ---------------------------------------------------------------- sketches in the scene
@@ -61,19 +114,17 @@ void Viewport::syncSketches(bool sameGeometry) {
         const auto geometry=s.geometry;const auto frame=s.frame;const auto id=s.id;const auto generation=m_doc->generation;
         m_jobs->backgroundNext();
         m_jobs->async(tr("Preparing sketch curves"),[prepared,geometry,frame](Progress progress) {
-          TopoDS_Compound shape;BRep_Builder b;b.MakeCompound(shape);
+          BRep_Builder b;
           auto sk=opad::design::Sketch::from_json(geometry);
-          for(const auto& e:opad::design::sketch_edges(sk,frame,true)) {if(progress.cancelled()) return;b.Add(shape,e);}
-          for(const auto& e:sk.entities) if(e.type==opad::design::SkEntity::Type::Point)
-            if(const auto* p=sk.point(e.p.empty()?0:e.p[0])) {
-              const auto w=frame.to_world(p->x,p->y);b.Add(shape,BRepBuilderAPI_MakeVertex(gp_Pnt(w[0],w[1],w[2])).Vertex());
-            }
+          auto curves=sketchCurves(sk,frame,[&progress]{return progress.cancelled();});
+          if(progress.cancelled()) return;
+          TopoDS_Compound shape=curves.shape;
           prepared->backdrops=prepareSketchBackdrops(sk.images,frame,progress);
           for(const auto& image:sk.images) {
             const double x=image.at("position")[0].get<double>(),y=image.at("position")[1].get<double>(),w=image.at("width").get<double>(),h=image.at("height").get<double>(),angle=image.value("angle",0.0);BRepBuilderAPI_MakePolygon polygon;
             for(auto [u,v]:std::vector<std::pair<double,double>>{{0,0},{w,0},{w,h},{0,h}}){const auto point=frame.to_world(x+u*std::cos(angle)-v*std::sin(angle),y+u*std::sin(angle)+v*std::cos(angle));polygon.Add(gp_Pnt(point[0],point[1],point[2]));}polygon.Close();b.Add(shape,polygon.Wire());
           }
-          Bnd_Box box;BRepBndLib::Add(shape,box);prepared->shape=shape;prepared->prs=BodyPrs::build(shape,box);
+          Bnd_Box box;BRepBndLib::Add(shape,box);prepared->shape=shape;prepared->prs=BodyPrs::build(shape,box);splitConstruction(*prepared->prs,curves.construction);
         },[this,prepared,id,generation](bool ok,const QString&) {
           if(generation!=m_doc->generation || !m_preparedSketches.count(id) || m_preparedSketches[id]!=prepared) return;
           prepared->ready=ok; if(ok){syncSketches();redrawScene();}  // the sketches only: a full sync walks every body (UI-40)
@@ -83,20 +134,15 @@ void Viewport::syncSketches(bool sameGeometry) {
       prepared=found->second;if(!prepared->ready) continue;
     }
     TopoDS_Compound comp;
-    BRep_Builder bb;
-    bb.MakeCompound(comp);
+    BRep_Builder().MakeCompound(comp);
     bool any = false;
+    std::vector<int> construction;
     if(prepared) {comp=TopoDS::Compound(prepared->shape);any=true;}
     else try {
-      const opad::design::Sketch sk = opad::design::Sketch::from_json(s.geometry);
-      for (const auto& e : opad::design::sketch_edges(sk, s.frame, true)) { bb.Add(comp, e); any = true; }
-      for (const auto& e : sk.entities)
-        if (e.type == opad::design::SkEntity::Type::Point)
-          if (const auto* p = sk.point(e.p.empty() ? 0 : e.p[0])) {
-            const opad::Vec3 w = s.frame.to_world(p->x, p->y);
-            bb.Add(comp, BRepBuilderAPI_MakeVertex(gp_Pnt(w[0], w[1], w[2])).Vertex());
-            any = true;
-          }
+      SketchCurves curves = sketchCurves(opad::design::Sketch::from_json(s.geometry), s.frame);
+      comp = curves.shape;
+      any = curves.any;
+      construction = std::move(curves.construction);
     } catch (const std::exception&) {
     }
     if (!any) {
@@ -104,18 +150,22 @@ void Viewport::syncSketches(bool sameGeometry) {
       keep.erase(s.id);
       continue;
     }
-    Bnd_Box bounds; BRepBndLib::Add(comp,bounds); auto prs=prepared?prepared->prs:BodyPrs::build(comp,bounds);
-    Handle(AIS_Shape) ais = new BodyShape(comp,prs);
+    Bnd_Box bounds; BRepBndLib::Add(comp,bounds);
+    std::shared_ptr<BodyPrs> prs=prepared?prepared->prs:BodyPrs::build(comp,bounds);
+    if(!prepared) splitConstruction(*prs,construction);
+    Handle(BodyShape) body = new BodyShape(comp,prs);
+    Handle(AIS_Shape) ais = body;
     ais->Attributes()->SetWireAspect(new Prs3d_LineAspect(occ(m_tokens.sel), Aspect_TOL_SOLID, 1.5));
     ais->Attributes()->SetLineAspect(new Prs3d_LineAspect(occ(m_tokens.sel), Aspect_TOL_SOLID, 1.5));
     ais->Attributes()->SetFreeBoundaryAspect(new Prs3d_LineAspect(occ(m_tokens.sel), Aspect_TOL_SOLID, 1.5));
     ais->Attributes()->SetPointAspect(new Prs3d_PointAspect(Aspect_TOM_O_POINT, occ(m_tokens.sel), 2.0));
+    body->dashedAspect();  // construction curves: the wire's colour and width, dashed (made before Display computes it)
     m_ctx->Display(ais, AIS_WireFrame, -1, Standard_False);
     activateSelection(ais); m_nodeOf[ais.get()]=s.id;
     m_sketchWires[s.id] = SketchWire{ais, prs, prepared ? prepared->stamp : SketchStamp{s.geometry, s.frame.to_json()}, {}};
     if(prepared){m_sketchWires[s.id].backdrops=prepared->backdrops;for(const auto& image:prepared->backdrops)showBackdrop(image);}
     SketchWire& wire=m_sketchWires[s.id];wire.look.color={m_tokens.sel.redF(),m_tokens.sel.greenF(),m_tokens.sel.blueF()};  // as drawn above
-    if(layered())applySketchLook(wire,sketchLook(s.id));
+    applySketchLook(wire,sketchLook(s.id));  // the layers' entries, muted while another sketch is edited
     if(m_side)maskSide(s.id,nullptr);
   }
   std::erase_if(m_preparedSketches,[&](const auto& entry) {return !keep.count(entry.first);});
@@ -125,6 +175,19 @@ void Viewport::syncSketches(bool sameGeometry) {
     m_nodeOf.erase(it->second.ais.get()); m_ctx->Remove(it->second.ais, Standard_False);
     it = m_sketchWires.erase(it);
   }
+}
+
+// Each drawn sketch's look again (sketch mode entered or left: the others muted, then their own colour back). In place:
+// a sketch's line aspects recoloured, never displayed again.
+void Viewport::restyleSketches() {
+  bool selected = false;
+  for (auto& [id, wire] : m_sketchWires) {
+    const BodyLook look = sketchLook(id);
+    if (look == wire.look) continue;
+    selected = selected || m_ctx->IsSelected(wire.ais);
+    applySketchLook(wire, look);
+  }
+  if (selected) m_ctx->HilightSelected(Standard_False);  // the highlight was made from the old aspects
 }
 
 // ---------------------------------------------------------------- candidates
@@ -391,8 +454,8 @@ void Viewport::selectRefs(const std::vector<opad::Ref>& refs, const std::vector<
       continue;
     }
     const TopAbs_ShapeEnum t = r.kind == opad::Ref::Kind::Face ? TopAbs_FACE : r.kind == opad::Ref::Kind::Edge ? TopAbs_EDGE : TopAbs_VERTEX;
-    if (const auto body = Handle(BodyShape)::DownCast(ais); !body.IsNull() && ((t == TopAbs_EDGE && body->groupedEdges()) || (t == TopAbs_VERTEX && body->groupedVertices()))) {
-      // owners made as picked (UI-42)
+    if (const auto body = Handle(BodyShape)::DownCast(ais); !body.IsNull() && body->grouped(t)) {
+      // owners made as picked (a big drawing layer's edges and vertices, a mesh's faces, edges and vertices)
       if (const auto owner = body->groupOwner(t, r.index); !owner.IsNull() && !m_ctx->IsSelected(owner)) m_ctx->AddOrRemoveSelected(owner, Standard_False);
       continue;
     }
@@ -468,6 +531,7 @@ void Viewport::setPreviewPeek(bool on) {
   m_previewPeek = on;
   if (on) {
     for (const auto& p : m_previewBodies) m_ctx->Erase(p, Standard_False);
+    for (const auto& p : m_previewMarks) m_ctx->Erase(p, Standard_False);
     for (const auto& node : m_previewHidden) showOriginal(node);
   } else {
     const std::set<std::string> standing = std::exchange(m_previewHidden, {});
@@ -476,6 +540,7 @@ void Viewport::setPreviewPeek(bool on) {
       const auto mode = m_previewModes.find(p.get());
       m_ctx->Display(p, mode != m_previewModes.end() ? mode->second : int(AIS_Shaded), -1, Standard_False);
     }
+    for (const auto& p : m_previewMarks) m_ctx->Display(p, AIS_Shaded, -1, Standard_False);
   }
   applySelectionLayers();
   refreshSubHighlight();
@@ -496,14 +561,37 @@ void Viewport::setPreviewBodies(const std::vector<PreviewPart>& parts, const std
     ais->Attributes()->SetAutoTriangulation(Standard_False);  // the worker meshed it
     ais->SetMaterial(Graphic3d_NameOfMaterial_Plastified);
     const QColor role = part.tint.isValid() ? part.tint : m_tokens.sel;
-    QColor tint = role;
-    if (!node.empty()) {  // a changed body keeps its colour, leaning towards the preview tint
-      auto it = m_items.find(node);
-      if (it != m_items.end()) {
-        const auto& c = it->second.color;
-        tint = QColor::fromRgbF(static_cast<float>(c[0] * 0.6 + tint.redF() * 0.4), static_cast<float>(c[1] * 0.6 + tint.greenF() * 0.4), static_cast<float>(c[2] * 0.6 + tint.blueF() * 0.4));
+    // A body that exists already looks as it does in the view (its colour, opacity and edges): only the faces the feature
+    // added are tinted, over it (the same triangles, pulled forward by a polygon offset). New bodies are drawn in the tint.
+    const auto own = node.empty() || part.xray ? m_items.end() : m_items.find(node);
+    if (own != m_items.end()) {
+      BodyLook look = own->second.look;
+      look.layer = Graphic3d_ZLayerId_Default;  // not the selected layer it may be in
+      const QColor colour = QColor::fromRgbF(float(std::clamp(look.color[0], 0.0, 1.0)), float(std::clamp(look.color[1], 0.0, 1.0)), float(std::clamp(look.color[2], 0.0, 1.0)));
+      ais->SetColor(occ(colour));
+      if (look.opacity < 1.0) ais->SetTransparency(1.0 - look.opacity);
+      applyStyle(ais, &look);
+      showPreviewPart(ais, m_style == Style::Wireframe ? AIS_WireFrame : AIS_Shaded);
+      m_previewLooks.push_back({colour, false});
+      if (!part.marks.IsNull()) {
+        Handle(AIS_Shape) mark = part.marksPrs ? Handle(AIS_Shape)(new BodyShape(part.marks, part.marksPrs)) : new AIS_Shape(part.marks);
+        mark->Attributes()->SetAutoTriangulation(Standard_False);
+        mark->SetMaterial(Graphic3d_NameOfMaterial_Plastified);
+        mark->SetColor(occ(role));
+        mark->SetTransparency(0.3);
+        mark->SetPolygonOffsets(Aspect_POM_Fill, -1.0f, -2.0f);
+        mark->Attributes()->SetFaceBoundaryDraw(Standard_True);
+        mark->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(occ(role), Aspect_TOL_SOLID, 1.5));
+        m_ctx->Display(mark, AIS_Shaded, -1, Standard_False);
+        if (m_previewPeek) m_ctx->Erase(mark, Standard_False);
+        m_previewMarks.push_back(mark);
+        int faces = 0;
+        for (TopExp_Explorer f(part.marks, TopAbs_FACE); f.More(); f.Next()) ++faces;
+        m_previewMarkLooks.push_back({faces, role});
       }
+      continue;
     }
+    const QColor tint = role;
     ais->SetColor(occ(tint));
     // A lone face is a construction plane's sheet: see-through, it must not hide the model it cuts through.
     ais->SetTransparency(part.transparency >= 0 ? part.transparency : shape.ShapeType() == TopAbs_FACE ? 0.78 : 0.25);
@@ -583,7 +671,10 @@ void Viewport::clearPreviewBodies() {
   if (!m_previewMotion.empty()) setPreviewMotion({});
   if (m_previewBodies.empty() && m_previewHidden.empty()) return;
   for (const auto& p : m_previewBodies) m_ctx->Remove(p, Standard_False);
+  for (const auto& p : m_previewMarks) m_ctx->Remove(p, Standard_False);
   m_previewBodies.clear();
+  m_previewMarks.clear();
+  m_previewMarkLooks.clear();
   m_previewModes.clear();
   m_previewLooks.clear();
   for (const auto& node : m_previewHidden) showOriginal(node);  // shown already while Ctrl is held
@@ -733,6 +824,7 @@ void Viewport::beginSketchInput(SketchInput* input, const opad::Frame& frame, co
   m_hiddenSketch = hiddenSketch;
   clearSelection();
   setBodiesPickable(false);  // the left button draws; bodies are not picked while sketching
+  restyleSketches();  // the other sketches muted
   syncSketches();
   setFocus();
   redrawScene();
@@ -747,6 +839,7 @@ void Viewport::endSketchInput() {
   showGrid();
   m_hiddenSketch.clear();
   setBodiesPickable(true);
+  restyleSketches();  // back in the sketch blue
   syncSketches();
   redrawScene();
 }
@@ -837,7 +930,7 @@ void Viewport::mouseDoubleClickEvent(QMouseEvent* e) {
   m_viewButtons |= e->button();
   if (e->button() == Qt::MiddleButton && !m_zoomWindow) { emit fitRequested(); return; }  // a middle double click fits (UI-47)
   double u, v;
-  if (m_sketchInput && e->button() == Qt::LeftButton && planePoint(e->position(), m_sketchFrame, u, v)) return m_sketchInput->sketchDoubleClick(u, v);
+  if (m_sketchInput && e->button() == Qt::LeftButton && planePoint(e->position(), m_sketchFrame, u, v)) return m_sketchInput->sketchDoubleClick(u, v, e->modifiers());
   mousePressEvent(e);
 }
 
