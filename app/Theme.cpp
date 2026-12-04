@@ -76,6 +76,7 @@ Tokens tokens(bool dark) {
   t.previewJoin = t.diffAdded;
   t.previewIntersect = t.diffModified;
   t.previewNew = dark ? QColor("#686d75") : QColor("#474c54");
+  t.sketchMuted = dark ? QColor("#3f5677") : QColor("#a3b5d3");
   return t;
 }
 
@@ -128,6 +129,7 @@ Tokens highContrastTokens() {
   t.amber = t.candidate = t.warning = dark ? QColor("#ffff00") : QColor("#8a4b00");
   t.green = dark ? QColor("#3ff23f") : QColor("#006400");
   t.red = t.error = dark ? QColor("#ff6b6b") : QColor("#b00000");
+  t.sketchMuted = mix(window, highlight, 0.5);
   return t;
 }
 

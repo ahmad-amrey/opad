@@ -19,6 +19,7 @@
 #include "opad/render.hpp"
 #include "opad/scene.hpp"
 #include "opad/design/feature.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/checks.hpp"
 #include "opad/step_io.hpp"
 #include "opad/drawing_io.hpp"
@@ -1173,6 +1174,9 @@ json run(const std::string& name, const json& args, Document* live) {
         load_assets(loaded, o);
       }
       save_after = info.mutates && args.value("save", true);
+      // A file from before document-wide dimension names is numbered as it is first changed: its own step, before the
+      // command's, so the command already sees (and an agent may name) d1, d2...
+      if (info.mutates) design::migrate_dimension_numbers(loaded);
     }
     doc = &loaded;
   }

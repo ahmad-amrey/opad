@@ -23,6 +23,15 @@ sections; `guide_section: "<id>"` returns one, `"all"` the whole guide.
   there: multiply it by `1 rad` or `1 deg`. A power must give a whole power of length: `(x / 1 mm)^1.5`, not `x^1.5`.
 - Parameters (`param`) are named expressions; `param` with `rename` renames one and rewrites every expression that
   uses it. A change regenerates what depends on it, and only that.
+- Sketch dimensions have document-wide names `d1`, `d2`, `d3`...: one number across every sketch, given in the order the
+  dimensions are made and never given again (a deleted dimension's number stays taken). Any numeric input may name one:
+  a feature's value (`"distance": "d3 / 2"`), a parameter (`"half": "d1 / 2"`), another sketch's dimension. It stands
+  for the value as its sketch solved it, and an edit of that dimension regenerates exactly what names it. A dimension of
+  a sketch later in the timeline than the one asking is refused (d7 is a dimension of "Sketch3", which comes later in
+  the timeline), as is one that names itself through others; a deleted dimension or sketch makes the feature that names
+  it fail with that reason (d4 was deleted from "Sketch2"), keeping its last result until the name is fixed.
+  `d` followed by digits is reserved: a parameter cannot be called so. `sketch_details` gives each dimension's `name`;
+  `sketch`, `sketch_edit` and `sketch_tool` return `dimension_names` (constraint id -> name) for what they made.
 
 ## Identifiers and results
 
@@ -83,8 +92,12 @@ sections; `guide_section: "<id>"` returns one, `"all"` the whole guide.
 - Curves share points by id: two lines meeting at point 3 are joined; no coincident constraint is needed.
 - Constraints, `refs` lists ids: `coincident horizontal vertical parallel perpendicular collinear tangent equal
   concentric midpoint symmetric fix smooth curvature`; dimensions `distance hdistance vdistance radius diameter angle
-  arc_length major_radius minor_radius` take `value` (mm, or radians for angles) and optionally `expr` (`"width / 2"`),
-  which then drives it. An ellipse is dimensioned by `major_radius` and `minor_radius` (`[ellipse]`), not `radius`.
+  arc_length major_radius minor_radius` take `value` (mm, or radians for angles) and optionally `expr` (`"width / 2"`,
+  `"d2 * 2"`), which then drives it. Each takes its document-wide name (`d<N>`, see Units and expressions), the next free
+  numbers in the order the constraints are listed (`d1`, `d2`... in a document without any), so a sketch's own
+  expressions may name them; when unsure, add the `expr` in a later `sketch_edit` with the names `dimension_names`
+  gave. A constraint's id is not its name. An ellipse is dimensioned by `major_radius` and `minor_radius`
+  (`[ellipse]`), not `radius`.
 - `smooth` (G2) and `curvature` join a spline's end to another spline, a line, a circle or an arc: smooth puts the end on
   it, along it and bending as it does, curvature only bends it so (straight by a line); `tangent` takes a spline too.
   These take open control-point splines of degree 2 or more (`degree` given), not fit splines. Both curves move as
@@ -94,6 +107,10 @@ sections; `guide_section: "<id>"` returns one, `"all"` the whole guide.
   its coordinate from the sketch origin, signed: two of them fix a point at (expression, expression).
 - A change the solver cannot satisfy is refused; nothing is over-constrained. `sketch_details` reports the degrees of
   freedom and the closed profiles.
+- `sketch_tool` mirror: about `inputs.axis` (a line id; else the line through `cx`, `cy` at half of `angle`).
+  `inputs.result`: `copy` (default, nothing ties it), `symmetric` (the copy held by symmetric constraints on its point
+  pairs, equal on circles; without an axis line a fixed construction line is made) or `flip` (the curves themselves are
+  reflected, their rigid groups along).
 
 ## Shapes
 

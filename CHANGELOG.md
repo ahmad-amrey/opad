@@ -132,6 +132,26 @@ including a new airflow check for ducts and fittings.
   first as a preview you accept or discard. A point cloud can be the measured side too, its points coloured
   the same way. Scans of millions of triangles are measured in a second or two without
   freezing the window, and AI assistants get the same numbers from the `deviation` tool.
+- **Build sketch dimensions from other dimensions by clicking them.** While a dimension's value box is open (just
+  placed, or double-clicked), every other dimension shows its name, such as *d3*, beside its value; click one and its name
+  goes into the box where the cursor is, so `d3 / 2` takes a click and three keys. Dimensions driven by an expression
+  carry a small *fx* before their value. A selected or hovered dimension shows its name too, its tooltip says it
+  ("Distance dimension d3: 40 mm"), and the value box shows the name of the dimension you are typing.
+- **Sketch dimensions have names the whole design can use.** Every dimension gets its own name across the document,
+  *d1*, *d2*, *d3*... in the order you make them, never given twice, and any value can name it: an extrude's distance
+  (`d2 / 2`), a parameter, a dimension in another sketch. Change the dimension and exactly what names it follows. A
+  dimension of a sketch further down the timeline, or one that was deleted, is refused with its name and the reason, and
+  the feature keeps its last result until you fix it. Older files have their dimensions named once when opened (one
+  step you can undo); merging two branches that both added dimensions renumbers one side's and the values naming them.
+- **Lasso selection in sketches.** Set *Selection window* to *Lasso* in the sketch panel and drag a freehand loop
+  round the curves you want; as with the box, dragging rightwards takes what lies wholly inside, leftwards what it
+  touches. The box now reads its direction on screen, so it behaves the same when you look at a sketch from below.
+- **Mirror in a sketch can make a plain copy or flip the original.** Its new *Result* choice keeps today's copy held
+  symmetric, makes a copy with nothing tying it, or turns the selected curves over in place. AI assistants get the same
+  choice (`sketch_tool` mirror with `result` and a mirror line `axis`).
+- **Fillet and chamfer a whole face at once.** Fillet and Chamfer now take faces as well as edges: click a face and
+  all its sharp edges are rounded or bevelled, alongside any edges you pick. A face selected before you start the tool
+  is taken too. AI assistants can pass faces the same way.
 
 ### Changed
 - **Align scan to axes squares a scan to its outline.** X now runs along the long side of the smallest rectangle round
@@ -203,8 +223,17 @@ including a new airflow check for ducts and fittings.
   which version it is. The download links in the README open the latest release.
 - **Simulate's start page fills the window.** The object browser stays out of the way while you choose a check, and
   comes back with the 3D view.
+- **The sketch you edit stands out.** While a sketch is open for editing, the other sketches in the view are drawn in a
+  quieter colour, and they get their own colour back when you finish. Construction lines stay dashed after you leave the
+  sketch, so they no longer look like the curves a feature uses.
+- **Previews of a changed body keep its own look.** While you set up a fillet, a cut or a join on a body that is
+  already there, the preview shows that body in its own colour and tints only the faces the feature adds, instead of
+  recolouring the whole body. New bodies are still previewed in the feature's colour.
 
 ### Fixed
+- **Extrude to all and to a face work in a design that holds a scan.** With a mesh or a point cloud in the document,
+  an extrusion that runs through the model (to all, to a face or a body, or from a face) and every hole stopped
+  with an error; they now reach past the scan as well.
 - Pictures that AI assistants take of the model (and `opad-cli render`) now draw point clouds, as points in their own
   colours, and can colour them by their height above a plane.
 - **The print check no longer reports sharp edges as thin walls.** Where a pocket comes out of a slanted face, the
@@ -274,6 +303,7 @@ including a new airflow check for ducts and fittings.
   lost. The settings given are merged in, and an empty value removes one.
 - A parameter used only in a sketch's equation curve (an ellipse's half axes, for example) is now listed as used by
   that sketch, can't be deleted while the sketch needs it, and renaming it updates the equation.
+- Orbiting from the Bottom view no longer flips the view upside down at the start of the drag.
 
 ## [0.10.0] - 2026-11-21
 

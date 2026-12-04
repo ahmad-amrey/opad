@@ -6,6 +6,7 @@
 // width and height, a circle's diameter, a slot's length and angle then width; ShapeInput.hpp), the rubber band reads
 // them out where they are measured, and what they made keeps them as driving dimensions (SketchTools.cpp keepTyped).
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "SketchGeometryCache.hpp"
 #include "DimensionHandle.hpp"
 #include "I18n.hpp"
@@ -421,7 +422,7 @@ void SketchEditor::retype() {
       try {
         if (!table) {
           std::vector<ParamDef> defs;
-          for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+          defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
           table = sketch_parameters(m_sk, ParamTable(defs, m_doc->scene.units));
         }
         const double value = angleKey(key) ? table->angle(angleExpression(text)) : table->length(text.toStdString());
@@ -590,7 +591,7 @@ bool SketchEditor::useTyped(const Snap* at, bool keep) {
   for (const auto& field : fields)  // a size typed into an option box of the step (an arc slot's width) too
     if (const QString text = m_input->text(field.key); field.option && kSizes.contains(field.key) && !text.isEmpty()) try {
         std::vector<ParamDef> defs;
-        for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+        defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
         s.typed[field.key] = {sketch_parameters(m_sk, ParamTable(defs, m_doc->scene.units)).length(text.toStdString()), text};
       } catch (const std::exception&) {  // set as typed, it is the tool's option; not kept
       }
@@ -639,7 +640,7 @@ QString SketchEditor::enter(const QString& text) {
     std::string length, angle;
     if (sc::polar(line.toStdString(), length, angle)) try {  // from the origin: no last point to measure from
         std::vector<ParamDef> defs;
-        for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+        defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
         const auto table = sketch_parameters(m_sk, ParamTable(defs, m_doc->scene.units));
         const double r = table.length(length), a = table.angle(angleExpression(QString::fromStdString(angle)));
         keys = QStringLiteral("#%1 mm,%2 mm").arg(r * std::cos(a), 0, 'g', 15).arg(r * std::sin(a), 0, 'g', 15).toStdString();

@@ -7,6 +7,7 @@
 #include "opad/mass.hpp"
 #include "opad/mesh_edit.hpp"
 #include "opad/recognize.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/feature.hpp"
 #include "opad/design/provenance.hpp"
 #include "opad/design/sketch_geom.hpp"
@@ -75,7 +76,8 @@ json context(const Document& doc,const Scene& scene,const json& args) {
 json sketch_details(const Document&,const Scene& scene,const json& args) {
   const auto* sk=scene.sketch(args.at("sketch").get<std::string>());if(!sk)throw Error("Sketch no longer exists. Request context section sketches.");
   const auto section=args.value("section","summary");if(section=="summary")return sketch_summary(*sk);
-  if(section=="constraints" && sk->geometry.contains("more_constraints"))return slice(design::constraint_records(sk->geometry),args);  // both lists (Sketch::to_json)
+  // Both lists (Sketch::to_json); each dimension with its document-wide name (d7), which any numeric input can use.
+  if(section=="constraints")return slice(design::named_constraint_records(design::constraint_records(sk->geometry)),args);
   if(section=="points" || section=="entities" || section=="constraints")return sk->geometry.contains(section)?slice(sk->geometry.at(section),args):slice(json::array(),args);
   if(section=="profiles") {
     const auto geometry=design::Sketch::from_json(sk->geometry);auto regions=design::sketch_regions(geometry,sk->frame);design::identify_regions(geometry,regions,sk->frame);
@@ -142,8 +144,7 @@ json query_entities(const Document& doc,const Scene& scene,const json& args,cons
   if(entities>10000)throw Error("Body exceeds query budget of 10000 entities");
   const auto [recognition,given]=split_recognized(args.value("filters",json::object()));
   // Expressions in the filters ("height", "w / 2") as the design reads them, so the rule it hands back means the same.
-  std::vector<design::ParamDef> defs;for(const auto& p:scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
-  const json filters=design::evaluate_rule_filters(design::ParamTable(defs),given);
+  const json filters=design::evaluate_rule_filters(design::scene_parameters(scene,{},"mm"),given);
   if(filters.contains("loop") && refKind!=Ref::Kind::Edge)throw Error("a \"loop\" filter picks edges: give kind \"edge\"");
   if(filters.contains("of_face") && refKind!=Ref::Kind::Edge)throw Error("an \"of_face\" filter picks edges: give kind \"edge\"");
   const double tolerance=args.value("tolerance_mm",1e-5);
@@ -405,7 +406,8 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
   editInputs["properties"]["boundary"]={{"type","integer"},{"minimum",1}};
   editInputs["properties"]["at"]={{"type","array"},{"items",{{"type","number"}}},{"minItems",2},{"maxItems",2}};
   editInputs["properties"]["source"]={{"type","object"}};editInputs["properties"]["linked"]={{"type","boolean"},{"default",true}};editInputs["properties"]["relation"]={{"type","boolean"},{"default",true}};
-  add({"sketch_tool","Modify sketch geometry with the desktop's offset (held by an editable offset dimension), transform, repair and chain algorithms. Coordinates are local mm; angle inputs accept degree expressions. project: inputs.source ({asset,kicad,node} of a KiCad board, a reference, {sketch}) as linked curves.",
+  editInputs["properties"]["axis"]={{"type","integer"},{"minimum",1}};editInputs["properties"]["result"]={{"type","string"},{"enum",{"copy","symmetric","flip"}},{"default","copy"}};
+  add({"sketch_tool","Modify sketch geometry with the desktop's offset (held by an editable offset dimension), transform, repair and chain algorithms. Coordinates are local mm; angle inputs accept degree expressions. project: inputs.source ({asset,kicad,node} of a KiCad board, a reference, {sketch}) as linked curves. mirror: about inputs.axis (a line id), else through cx,cy at half of angle; result copy, symmetric (held by constraints) or flip (moves the originals).",
     {{"doc",{{"type","string"}}},{"target",{{"type","string"}}},{"tool",{{"type","string"},{"enum",{"offset","move","copy","rotate","scale","mirror","split","extend","heal","break_intersections","chamfer","delete","project"}}}},
      {"entities",{{"type","array"},{"items",{{"type","integer"},{"minimum",1}}},{"maxItems",10000}}},{"chain",{{"type","boolean"},{"default",false}}},{"inputs",editInputs},{"by",{{"type","string"}}}},true},
     [](Document* doc,const json& a){
@@ -414,7 +416,7 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
       auto sk=design::Sketch::from_json(item->geometry);auto ids=a.value("entities",std::vector<int>{});
       for(int id:ids)if(!sk.entity(id)&&!sk.point(id)&&!sk.constraint(id))throw Error("Unknown sketch entity ID: "+std::to_string(id));
       if(a.value("chain",false))ids=design::connected_entities(sk,ids);
-      std::vector<design::ParamDef> definitions;for(const auto& p:scene.params)definitions.push_back({p.id,p.name,p.expr,p.comment});const design::ParamTable parameters(definitions,scene.units);
+      const design::ParamTable parameters=design::scene_parameters(scene,target);  // earlier sketches' dimensions too
       const auto tool=a.at("tool").get<std::string>();const auto inputs=a.value("inputs",json::object());
       auto length=[&](const char* key,double fallback){return design::eval_input(parameters,inputs.value(key,json(fallback)),design::Dim::Length);};
       auto single=[&]{if(ids.size()!=1)throw Error(tool+": select exactly one entity or point");return ids.front();};
@@ -425,10 +427,16 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
         if(groups.empty())throw Error("select a connected curve chain first");
         for(const auto& g:groups)if(inputs.value("relation",true))design::offset_relationship(sk,g.ids,distance,round,expr);else design::offset_entities(sk,g.ids,distance,round);
       }
-      else if(tool=="move" || tool=="copy" || tool=="rotate" || tool=="scale" || tool=="mirror") {
+      else if(tool=="mirror"){  // a plain copy unless inputs.result says symmetric or flip, as the desktop's Mirror offers
+        design::SketchTransform transform;transform.cx=length("cx",0);transform.cy=length("cy",0);transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);
+        const auto result=inputs.value("result",std::string("copy"));
+        if(result!="copy" && result!="symmetric" && result!="flip")throw Error("mirror: inputs.result is copy, symmetric or flip");
+        design::mirror_entities(sk,ids,inputs.value("axis",0),transform,result=="flip"?design::MirrorResult::Flip:result=="symmetric"?design::MirrorResult::Symmetric:design::MirrorResult::Copy);
+      }
+      else if(tool=="move" || tool=="copy" || tool=="rotate" || tool=="scale") {
         design::SketchTransform transform;transform.x=length("x",0);transform.y=length("y",0);transform.cx=length("cx",0);transform.cy=length("cy",0);
-        transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);transform.scale=design::eval_input(parameters,inputs.value("scale",json(1)),design::Dim::None);transform.mirror=tool=="mirror";
-        design::transform_entities(sk,ids,transform,tool=="copy" || tool=="mirror");
+        transform.angle=design::eval_input(parameters,inputs.value("angle",json(0)),design::Dim::Angle);transform.scale=design::eval_input(parameters,inputs.value("scale",json(1)),design::Dim::None);
+        design::transform_entities(sk,ids,transform,tool=="copy");
       }else if(tool=="heal"){const auto tolerance=length("tolerance",.01);design::heal_endpoints(sk,tolerance);design::heal_to_curves(sk,tolerance);}
       else if(tool=="split" || tool=="extend") {const auto at=inputs.at("at").get<std::array<double,2>>();if(tool=="split")design::split_entity(sk,single(),at[0],at[1]);else design::extend_entity(sk,single(),inputs.at("boundary").get<int>(),at[0],at[1]);}
       else if(tool=="break_intersections")design::break_intersections(sk,ids);
@@ -439,7 +447,9 @@ void register_agent_commands(const std::function<void(const CommandInfo&, Handle
         design::append_reference(sk,design::derive_sketch(*doc,scene,item->frame,source,"project"),source,"project",inputs.value("linked",true));
       }
       else throw Error("Unsupported sketch tool: "+tool);
-      sk.validate();return design::apply_ops(*doc,{design::make_edit_op(target,{{"geometry_delta",design::sketch_delta(item->geometry,sk.to_json())}})},a.value("by",""));
+      sk.validate();auto out=design::apply_ops(*doc,{design::make_edit_op(target,{{"geometry_delta",design::sketch_delta(item->geometry,sk.to_json())}})},a.value("by",""));
+      if(json names=design::sketch_dimension_names(*doc,target);!names.empty())out["dimension_names"]=std::move(names);
+      return out;
     });
 }
 }

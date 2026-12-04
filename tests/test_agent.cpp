@@ -72,6 +72,20 @@ int main(){try {
     std::vector<int> sources;for(const auto& c:made.constraints)if(c.type==design::SkConstraint::Type::Offset)sources.push_back(c.sources);
     CHECK((sources==std::vector<int>{2,1}));CHECK_EQ(made.entities.size(),6u);
   }
+  {  // mirror: a plain copy by default (about cx, cy at half of angle), symmetric about inputs.axis, flip moves the curve
+    design::Sketch m;const auto line=m.add_line(m.add_point(-20,50),m.add_point(-10,55));const auto axis=m.add_line(m.add_point(0,40),m.add_point(0,60),true);
+    commands::run("sketch",{{"geometry",m.to_json()}},&doc);scene=resolve(doc);const auto id=scene.sketches.back().id;
+    auto now=[&]{return design::Sketch::from_json(resolve(doc).sketch(id)->geometry);};
+    auto symmetric=[](const design::Sketch& s){return std::count_if(s.constraints.begin(),s.constraints.end(),[](const design::SkConstraint& c){return c.type==design::SkConstraint::Type::Symmetric;});};
+    commands::run("sketch_tool",{{"target",id},{"tool","mirror"},{"entities",{line}},{"inputs",{{"angle","180 deg"}}}},&doc);
+    auto s=now();CHECK_EQ(s.entities.size(),3u);CHECK_EQ(symmetric(s),0);CHECK(std::abs(s.point(s.entities.back().p[0])->x-20)<1e-9);
+    commands::run("sketch_tool",{{"target",id},{"tool","mirror"},{"entities",{line}},{"inputs",{{"axis",axis},{"result","symmetric"}}}},&doc);
+    s=now();CHECK_EQ(s.entities.size(),4u);CHECK_EQ(symmetric(s),2);
+    commands::run("sketch_tool",{{"target",id},{"tool","delete"},{"entities",{s.entities[2].id,s.entities[3].id}}},&doc);
+    commands::run("sketch_tool",{{"target",id},{"tool","mirror"},{"entities",{line}},{"inputs",{{"axis",axis},{"result","flip"}}}},&doc);
+    s=now();CHECK_EQ(s.entities.size(),2u);CHECK(std::abs(s.point(s.entity(line)->p[0])->x-20)<1e-9);
+    CHECK_THROWS(commands::run("sketch_tool",{{"target",id},{"tool","mirror"},{"entities",{line}},{"inputs",{{"result","mirror"}}}},&doc));
+  }
   commands::run("sketch_edit",{{"target",sk},{"plane",{{"base","yz"}}}},&doc);scene=resolve(doc);CHECK(std::abs(scene.sketch(sk)->frame.normal()[0])>.99);
   for(const auto& command:commands::list()) {
     const auto schema=agent::command_schema(command);CHECK_EQ(schema["type"],"object");

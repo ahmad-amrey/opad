@@ -21,8 +21,11 @@ struct Quantity {
 };
 
 struct ParamDef {
-  std::string id;  // the param op's id
+  ParamDef(std::string id_ = {}, std::string name_ = {}, std::string expr_ = {}, std::string comment_ = {}, std::string error_ = {})
+      : id(std::move(id_)), name(std::move(name_)), expr(std::move(expr_)), comment(std::move(comment_)), error(std::move(error_)) {}
+  std::string id;  // the param op's id; "dim:<sketch op id>" for a sketch dimension's value (dimensions.hpp)
   std::string name, expr, comment;
+  std::string error;  // nonempty: the name exists but cannot be used here, and this says why (a dimension later in the timeline)
 };
 
 // The document's user parameters. Lookup is by name; evaluation follows references between parameters in any
@@ -35,6 +38,8 @@ class ParamTable {
   std::string explicit_length(const std::string& expression) const;
   const std::vector<ParamDef>& defs() const { return m_defs; }
   const ParamDef* find(const std::string& name) const;
+  // Adds a definition, or replaces the one of that name; the values evaluated so far are forgotten.
+  void define(ParamDef def);
 
   Quantity eval(const std::string& expr) const;    // throws Error with a readable message
   double length(const std::string& expr) const;    // mm; a plain number is taken as mm
@@ -65,6 +70,8 @@ bool valid_param_name(const std::string& name);
 std::vector<std::string> expr_identifiers(const std::string& expr);
 // The expression with every reference to parameter `from` replaced by `to` (renaming a parameter).
 std::string expr_rename(const std::string& expr, const std::string& from, const std::string& to);
+// Every name of `renames` replaced at once (d3 -> d12 and d12 -> d40 in one pass, never d3 -> d40).
+std::string expr_rename(const std::string& expr, const std::map<std::string, std::string>& renames);
 // "12.5 mm", "30 deg", "4", "25 mm^2": for display next to an expression.
 std::string format_quantity(const Quantity& q);
 // A numeric design input as stored in an op: a JSON number is taken as mm / degrees / a plain number, a

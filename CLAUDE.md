@@ -378,6 +378,24 @@ do not go back to copying `op.data`, imports are huge). `SceneBuilder` is the on
   or a dimension's value hovered (`Hit::Dimension`): `hoverTip` puts `constraintTip` in the status bar's hover text at once
   and a QToolTip after 500 ms, also in Trim/Extend/Split (`tipTarget`: their clicks take the curve, `constraintAt` names the
   badge). Bench `sketch-measure`.
+- Dimension value box (`m_dimEdit`, placed or double-clicked): while it is open (`dimensionBoxOpen`) every other dimension
+  draws its name (`d<num>`, next item) after its value in the candidate colour, and a press on one (value or
+  name, `constraintAt`) inserts the name at the caret (`insertDimensionName`: the selection QLineEdit drops on focus-out is
+  kept by the event filter; a reference dimension is refused) instead of applying the box. An expression-driven label
+  (`expressionDriven`) draws a small "fx" before its value; both are `Txt::dx` texts (pixels off the label, transform
+  persistence). Bench sketch-dimnames.
+- Dimension names are document-wide (`opad/design/dimensions.hpp`): `SkConstraint::num` (record "num", 0 = unnumbered/legacy,
+  `dimension_name(c)` = d<num>, else d<id>), never reused (`highest_dimension_number` counts the log's records and every d<N>
+  an expression or param name writes). Given in the editor as made (`m_nextDim`, `number_dimensions` in `end_change`, paste
+  takes new ones) and settled at plan time (`settle_dimension_numbers`: a num another sketch holds is replaced, the op's own
+  exprs follow). Values: `scene_parameters(scene, before)` (params + every numbered dimension; `before`'s sketch and later
+  refuse "later in the timeline"; app value fields use it); the Walk defines a referenced dimension when its sketch is computed
+  (`define_dimensions`, `ParamDef::error` for refusals; deleted ones named via `dimension_owners`). Fingerprints drop "num"
+  (`fingerprint_text`): numbering regenerates nothing. Old files: `number_legacy_dimensions` (id kept as num where free, own
+  d<id> exprs renamed) planned on the load worker, committed with the open as one step "Dimension names" (CLI writes: in
+  commands.cpp after load). `d` + digits is not a parameter name. The merge driver renumbers theirs' dimensions on a number
+  both sides added (`renumber_dimensions`, a synthesized edit per touched sketch/feature/param). `ctest -R "sketch-dimnames|git-merge"`,
+  benches sketch-dimnames, feature-dimdriven.
 - Double-click on a curve in Select selects the chain connected to it through shared ends (`connected_entities`;
   Shift/Ctrl adds it: the view passes the modifiers to `sketchDoubleClick`); on a point it edits spline weights, on a
   dimension's value (an offset's distance too) it opens the value box, as before. Offset of an open chain goes to one side

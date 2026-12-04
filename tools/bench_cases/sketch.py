@@ -57,12 +57,26 @@ CASES = [
     # D measures in a sketch and adds nothing (a line, a point square to it, a circle, the nearest distance), Shift+D is
     # Dimension; hovering a dimension's value names it in the status bar and a tooltip (SketchMeasureBench.cpp).
     ("sketch-measure", "empty", {"OPAD_BENCH_SKETCH_MEASURE": "{prefix}"}),
+    # The scene's sketches around sketch mode (SketchDisplayBench.cpp): editing one draws the others muted, leaving brings the
+    # sketch blue back; a construction line is drawn dashed outside sketch mode too, apart from the solid curves.
+    ("sketch-display", "empty", {"OPAD_BENCH_SKETCH_DISPLAY": "{prefix}"}),
+    # Selection window = Lasso: rightwards first takes what lies wholly inside the freehand path, leftwards what it touches; a
+    # box read on screen (seen from below, rightwards in u is a crossing); Mirror's Result: symmetric copy, plain copy, flip
+    # (the rigid group along) (SketchLassoMirrorBench.cpp).
+    ("sketch-lasso", "empty", {"OPAD_BENCH_SKETCH_LASSO": "{prefix}"}),
     # A constraint added through the tool (Coincident: a short line's end onto a profile's bottom edge) and a dimension
     # typed in its box move only what they name and what must follow (SolveOptions::moves, SketchMovementBench.cpp).
     ("sketch-movement", "empty", {"OPAD_BENCH_SKETCH_MOVEMENT": "{prefix}"}),
     # A double-click selects the connected chain (Shift adds), a dimension's value still opens on a double-click; the
     # Dimension tool draws the whole dimension while it is placed and typed (SketchChainDimBench.cpp).
     ("sketch-chaindim", "empty", {"OPAD_BENCH_SKETCH_CHAINDIM": "{prefix}"}),
+    # While a dimension's value box is open the other dimensions show their names; a click on one puts its name at the caret
+    # (also in the box of a dimension just placed), Enter keeps the expression, its label then carries a small fx, and it
+    # follows the dimension it names (SketchDimNamesBench.cpp).
+    ("sketch-dimnames", "empty", {"OPAD_BENCH_SKETCH_DIMNAMES": "{prefix}"}),
+    # A feature value naming a sketch dimension by its document-wide name (DimensionDrivenBench.cpp): Extrude "d2 / 2" in the
+    # panel, an unknown name refused in words, the sketch's d2 changed and the plate following, a parameter naming d1.
+    ("feature-dimdriven", "empty", {"OPAD_BENCH_DIMDRIVEN": "1"}),
     # Sketch fillet on a drawing-like profile (SketchFilletBench.cpp): an upright line with its dimension meeting a long arc,
     # a construction line ending there, rounded by a click; two ends only held together: the click says why, in a toast too.
     ("sketch-fillet", "empty", {"OPAD_BENCH_SKETCH_FILLET": "{prefix}"}),

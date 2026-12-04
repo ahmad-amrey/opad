@@ -273,6 +273,9 @@ CASES = [
     # perspective from above (the eye goes in through the open top), from inside at the slot's upper face (seen from
     # inside only) and orthographic: every notch gets closer, the face stays under the pointer, unclipped and pickable.
     ("cavity-zoom", open_box, {"OPAD_BENCH_CAVITYZOOM": "{prefix}"}),
+    # An orbit started from Top or Bottom keeps the screen's heading (perspective and orthographic): the turntable is tilted
+    # off the pole towards the screen's top from above and away from it from below; from Bottom it used to spin half a turn.
+    ("orbit-pole", "box", {"OPAD_BENCH_ORBITPOLE": "1"}),
     ("wheel", "box", {"OPAD_BENCH_WHEEL": "{prefix}", "OPAD_BENCH_SCROLLASK": "1"}),
     ("wheel-ar", "box", {"OPAD_BENCH_WHEEL": "{prefix}", "OPAD_BENCH_SCROLLASK": "1", "OPAD_LANG": "ar"}),
     # The measuring tools (UI-50, UI-144): a rod written as B-splines reads its radius (recognised as a cylinder) in the

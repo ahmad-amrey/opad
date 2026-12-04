@@ -1,4 +1,5 @@
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "SketchGeometryCache.hpp"
 #include "opad/canvas.hpp"
 #include "DimensionHandle.hpp"
@@ -241,7 +242,7 @@ void SketchEditor::runSketchEdit(const QString& label,std::function<void(Sketch&
 
 bool SketchEditor::placePrecise(const QString& u,const QString& v,int mode) {
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const auto table=sketch_parameters(m_sk,ParamTable(defs,m_doc->scene.units));
     double x=table.length(u.toStdString()),y=mode==2?table.angle(v.toStdString()):table.length(v.toStdString());
     if(mode==2){const double r=x;x=r*std::cos(y);y=r*std::sin(y);}
@@ -639,7 +640,7 @@ void SketchEditor::updateDimensionHandle() {
 void SketchEditor::configureDimensionHandle(double x,double y,double dx,double dy) {
   m_offsetArrow={x,y,dx,dy};
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const auto text=option("distance","5 mm");const double value=sketch_parameters(m_sk,ParamTable(defs,m_doc->scene.units)).length(text.toStdString());
     opad::Vec3 direction;for(int i=0;i<3;++i)direction[i]=m_frame.x[i]*dx+m_frame.y[i]*dy;
     m_dimensionHandle->configure(m_frame.to_world(x,y),direction,value,text);

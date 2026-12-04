@@ -15,6 +15,7 @@
 #include <cmath>
 
 #include "engine.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/geometry.hpp"
 #include "opad/scan_fit.hpp"
 #include "opad/util.hpp"
@@ -357,11 +358,7 @@ namespace {
 Ctx plain_ctx(const Document& doc, const Scene& scene, const ParamTable& params, const std::map<std::string, TopoDS_Shape>& fresh, const Cancel& cancel) {
   return Ctx{doc, params, scene, fresh, cancel};
 }
-ParamTable params_of(const Scene& scene) {
-  std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
-  return ParamTable(defs, scene.units);
-}
+ParamTable params_of(const Scene& scene) { return scene_parameters(scene); }
 }  // namespace
 
 json fit_reference(const Document& doc, const Scene& scene, json ref, const std::string& as, const Cancel& cancel) {

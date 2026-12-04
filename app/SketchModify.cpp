@@ -1,4 +1,5 @@
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "DimensionHandle.hpp"
 #include "ShapeInput.hpp"
 #include "SketchGeometryCache.hpp"
@@ -376,7 +377,7 @@ bool SketchEditor::modifyClick(double u,double v) {
 bool SketchEditor::applyModify() {
   if(!tools.contains(m_tool))return false;
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();
     const ParamTable params(defs,m_doc->scene.units);const auto table=sketch_parameters(m_sk,params);
     auto length=[&](const char* key,const char* fallback){return table.length(option(key,fallback).toStdString());};
     std::vector<int> ids;for(int id:m_sel)if(m_sk.entity(id))ids.push_back(id);

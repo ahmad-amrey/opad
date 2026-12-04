@@ -300,6 +300,18 @@ void SketchPanel::buildFields() {
     auto* chain=new QCheckBox(tr("Select connected chain on click"),this);chain->setObjectName("sketchOption-chain");chain->setChecked(m_editor->chainOnClick());m_fields->addRow(chain);
     connect(chain,&QCheckBox::toggled,this,[this](bool on){m_editor->m_options["chain:"+m_shown]=on?"1":"0";});
   }
+  if(QStringList{"select","offset","move","rotate","align","scale","copy","rect_pattern","polar_pattern","break","explode","mirror","break_link"}.contains(m_shown)) {
+    // The window a drag on nothing draws (every tool that takes it): a box or a freehand lasso; rightwards on screen selects
+    // what lies wholly inside, leftwards what it touches. One choice for all of them, remembered.
+    auto* shape=new QComboBox(this);shape->setObjectName("sketchOption-selectShape");
+    shape->addItem(tr("Box"),"box");shape->addItem(tr("Lasso"),"lasso");
+    shape->setCurrentIndex(std::max(0,shape->findData(m_editor->selectShape())));m_fields->addRow(tr("Selection window"),shape);
+    shape->setToolTip(tr("Drag on empty space: rightwards selects what lies wholly inside, leftwards what it touches."));
+    connect(shape,&QComboBox::currentIndexChanged,this,[this,shape]{
+      const QString id=shape->currentData().toString();
+      m_editor->m_options["selectShape"]=id;QSettings().setValue("sketch/selectShape",id);
+    });
+  }
   if(m_shown=="move"||m_shown=="copy") {
     auto* mode=new QComboBox(this);mode->setObjectName("sketchOption-moveMode");mode->addItem(tr("X and Y offsets"),"xy");mode->addItem(tr("Distance and angle"),"polar");
     mode->setCurrentIndex(std::max(0,mode->findData(m_editor->option("moveMode","xy"))));m_fields->addRow(tr("Offset by"),mode);
@@ -332,6 +344,15 @@ void SketchPanel::buildFields() {
     choice("mirrorAxis",tr("Mirror axis"),{{"picked",tr("Picked line")},{"x",tr("X axis")},{"y",tr("Y axis")}});
     auto* pick=new QPushButton(tr("Pick mirror line"),this);m_fields->addRow(pick);
     connect(pick,&QPushButton::clicked,this,[this]{m_editor->m_options["mirrorStage"]="axis";m_editor->m_options["mirrorAxis"]="picked";m_editor->toolPrompt();});
+    // What the mirror makes: a copy held symmetric (the default), a plain copy, or the curves themselves flipped; remembered.
+    const QString result=m_editor->mirrorResult()==opad::design::MirrorResult::Copy?"copy":m_editor->mirrorResult()==opad::design::MirrorResult::Flip?"flip":"symmetric";
+    auto* outcome=new QComboBox(this);outcome->setObjectName("sketchOption-mirrorResult");
+    outcome->addItem(tr("Copy, kept symmetric"),"symmetric");outcome->addItem(tr("Plain copy"),"copy");outcome->addItem(tr("Flip the original"),"flip");
+    outcome->setCurrentIndex(std::max(0,outcome->findData(result)));m_fields->addRow(tr("Result"),outcome);
+    connect(outcome,&QComboBox::currentIndexChanged,this,[this,outcome]{
+      const QString id=outcome->currentData().toString();
+      m_editor->m_options["mirrorResult"]=id;QSettings().setValue("sketch/mirrorResult",id);m_editor->scheduleToolPreview();
+    });
   }
   if(m_shown=="node") {
     field("weight",tr("Node weight"),"1");field("incoming",tr("Incoming handle weight"),"1");field("outgoing",tr("Outgoing handle weight"),"1");
@@ -392,7 +413,7 @@ void SketchPanel::refresh() {
   m_constraints->clear();
   for(const auto& c:m_editor->m_sk.constraints) {
     auto* row=new QTreeWidgetItem(m_constraints);row->setData(0,Qt::UserRole,c.id);
-    row->setText(0,QString(c.is_dimension()?"d%1":"%1").arg(c.id));
+    row->setText(0,c.is_dimension()?SketchEditor::dimensionName(c):QString::number(c.id));
     {  // The type's id is data; untranslated it is shown as a word ("point_on_curve" -> "Point on curve")
       const QString id=QString::fromLatin1(opad::design::SkConstraint::type_name(c.type));QString type=i18n::t(id);
       if(type==id){type.replace('_',' ');if(!type.isEmpty())type[0]=type[0].toUpper();}

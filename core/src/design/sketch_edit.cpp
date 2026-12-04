@@ -101,7 +101,7 @@ json copy_entities(const Sketch& sk,const std::vector<int>& ids,double bx,double
   return {{"format","opad.sketch.clipboard"},{"version",1},{"base",{bx,by}},{"sketch",out.to_json()}};
 }
 
-std::vector<int> paste_entities(Sketch& sk,const json& clip,double x,double y,const ParamTable& params) {
+std::vector<int> paste_entities(Sketch& sk,const json& clip,double x,double y,const ParamTable& params,int* next_dimension) {
   if(!clip.is_object() || clip.value("format",std::string())!="opad.sketch.clipboard" || !clip.contains("sketch") || !clip.contains("base"))throw Error("the clipboard holds no sketch curves");
   const Sketch from=Sketch::from_json(clip.at("sketch"));
   const double dx=x-clip.at("base").at(0).get<double>(),dy=y-clip.at("base").at(1).get<double>();
@@ -109,26 +109,30 @@ std::vector<int> paste_entities(Sketch& sk,const json& clip,double x,double y,co
   std::map<int,int> ids;std::vector<int> made;
   for(const auto& p:from.points)ids[p.id]=sk.add_point(p.x+dx,p.y+dy);
   for(auto e:from.entities){const int old=e.id;e.id=sk.next_id();for(int& p:e.p)p=ids.at(p);ids[old]=e.id;made.push_back(e.id);sk.entities.push_back(std::move(e));}
-  std::vector<int> dimensions;
+  // Each copied dimension takes a new document-wide number (from `next_dimension`, else past the sketch's own), and an
+  // expression naming a copied dimension names its copy; one naming a dimension that stayed behind keeps that name.
+  int local=1;
+  for(const auto& c:sk.constraints)if(c.is_dimension())local=std::max(local,(c.num>0?c.num:c.id)+1);  // an unnumbered one is still d<id>
+  int& next=next_dimension?*next_dimension:local;
+  next=std::max(next,local);
+  std::vector<int> dimensions;std::map<std::string,std::string> renames;
   for(auto c:from.constraints) {
     const int old=c.id;c.id=sk.next_id();
     for(int& r:c.refs)r=ids.at(r);
     for(int& r:c.anchors)r=ids.at(r);
     if(c.pos[0]!=0 || c.pos[1]!=0){c.pos[0]+=dx;c.pos[1]+=dy;}  // a placed label moves with it (0, 0: never placed)
     ids[old]=c.id;
-    if(c.is_dimension() && !c.expr.empty())dimensions.push_back(c.id);
+    if(c.is_dimension()) {
+      const std::string was="d"+std::to_string(c.num>0?c.num:old);  // its name in the clip (the id was changed above)
+      c.num=next++;
+      renames[was]=dimension_name(c);
+      if(!c.expr.empty())dimensions.push_back(c.id);
+    }
     sk.constraints.push_back(std::move(c));
   }
-  // d<old id> in an expression is the copied dimension now; one naming what stayed behind may not evaluate here.
-  static const std::regex name(R"(\bd(\d+)\b)");
   for(int id:dimensions) {
-    SkConstraint* c=sk.constraint(id);std::string renamed;size_t last=0;
-    for(auto it=std::sregex_iterator(c->expr.begin(),c->expr.end(),name);it!=std::sregex_iterator();++it) {
-      const auto found=from.constraints.end()!=std::find_if(from.constraints.begin(),from.constraints.end(),[&](const SkConstraint& k){return k.id==std::stoi((*it)[1].str());});
-      renamed+=c->expr.substr(last,size_t(it->position())-last)+(found?"d"+std::to_string(ids.at(std::stoi((*it)[1].str()))):it->str());
-      last=size_t(it->position()+it->length());
-    }
-    c->expr=renamed+c->expr.substr(last);
+    SkConstraint* c=sk.constraint(id);
+    c->expr=expr_rename(c->expr,renames);
   }
   const auto table=sketch_parameters(sk,params);
   for(int id:dimensions) {

@@ -262,7 +262,7 @@ QString SketchEditor::constraintTip(int id) const {
     case CT::MinorRadius: name = tr("Minor radius dimension"), does = tr("Holds the ellipse's minor radius"); break;
   }
   if (c->is_dimension()) {
-    name = tr("%1: %2").arg(name, dimensionText(*c));
+    name = tr("%1 %2: %3").arg(name, dimensionName(*c), dimensionText(*c));  // "Diameter dimension d4: 80 mm": the name other values use
     if (c->reference) does = tr("Measured only (a reference dimension): it never drives the sketch");
   }
   QStringList held;

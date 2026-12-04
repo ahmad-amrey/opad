@@ -21,6 +21,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 
@@ -33,6 +34,8 @@
 #include "opad/design/sketch.hpp"
 #include "opad/design/sketch_geom.hpp"
 #include "opad/diff.hpp"
+#include "opad/drawing_io.hpp"
+#include "opad/face_changes.hpp"
 #include "opad/merge.hpp"
 #include "opad/geometry.hpp"
 #include "opad/mass.hpp"
@@ -527,6 +530,86 @@ TEST(revolve_hole_pattern_combine_split) {
   feature_cmd(plate, "remove", {{"bodies", json::array({body_ref(plate_body)})}});
   CHECK_EQ(resolve(plate).all_bodies().size(), n - 1);
   CHECK(resolve(plate).unresolved.empty());
+}
+
+// Fillet and chamfer take faces in their edge input: a face stands for its sharp edges, deduplicated with edges picked
+// beside it, so the top face alone, its four edges, and the face with one of them blend the same; the preview's marks
+// (new_surface_faces) are the rounds, not the trimmed flat faces; a face without a sharp edge (a sphere) is refused.
+TEST(fillet_and_chamfer_take_a_face_for_its_edges) {
+  struct Box {
+    Document doc = Document::create();
+    std::string body;
+    json top, edges = json::array();
+  };
+  auto make = [] {
+    Box b;
+    feature_cmd(b.doc, "box", {{"length", "40 mm"}, {"width", "30 mm"}, {"height", "20 mm"}, {"centered", false}});
+    const Scene s = resolve(b.doc);
+    b.body = s.all_bodies().front();
+    const TopoDS_Shape shape = node_world_shape(b.doc, s, b.body);
+    for (int i = 0; i < subshape_count(shape, Ref::Kind::Face); ++i) {
+      Ref r;
+      r.body = b.body;
+      r.kind = Ref::Kind::Face;
+      r.index = i;
+      const json info = inspect_ref(b.doc, s, r);
+      if (info.contains("center") && std::fabs(info["center"][2].get<double>() - 20) < 1e-9) b.top = make_ref(b.doc, s, r);
+    }
+    for (int i = 0; i < subshape_count(shape, Ref::Kind::Edge); ++i) {
+      Ref r;
+      r.body = b.body;
+      r.kind = Ref::Kind::Edge;
+      r.index = i;
+      const json info = inspect_ref(b.doc, s, r);
+      const json c = info.contains("center") ? info["center"] : info["bbox"]["center"];
+      if (std::fabs(c[2].get<double>() - 20) < 1e-9) b.edges.push_back(make_ref(b.doc, s, r));
+    }
+    return b;
+  };
+  for (const std::string kind : {"fillet", "chamfer"}) {
+    const json size = kind == "fillet" ? json{{"radius", "3 mm"}} : json{{"distance", "3 mm"}};
+    auto blend = [&](Box& b, const json& picks) {
+      json in = size;
+      in["edges"] = picks;
+      feature_cmd(b.doc, kind, in);
+      return total_volume(b.doc);
+    };
+    Box by_face = make(), by_edges = make(), both = make();
+    CHECK(by_face.top.is_object());
+    CHECK_EQ(by_edges.edges.size(), size_t(4));
+    const double face = blend(by_face, json::array({by_face.top}));
+    const double edges = blend(by_edges, by_edges.edges);
+    const double mixed = blend(both, json::array({both.edges[0], both.top, both.edges[0]}));
+    CHECK(face < 40 * 30 * 20 - 1);
+    CHECK_NEAR(face, edges, 1e-6);
+    CHECK_NEAR(mixed, edges, 1e-6);
+    // The marks a preview draws: the blends' faces, none of the flat faces they trimmed.
+    const Box plain = make();
+    const Scene before = resolve(plain.doc), after = resolve(by_face.doc);
+    const auto added = new_surface_faces(node_world_shape(plain.doc, before, plain.body), node_world_shape(by_face.doc, after, by_face.body));
+    CHECK_EQ(added.size(), size_t(4));
+    for (const auto& f : added)
+      CHECK(BRepAdaptor_Surface(f).GetType() == (kind == "fillet" ? GeomAbs_Cylinder : GeomAbs_Plane));
+    CHECK(new_surface_faces(node_world_shape(by_face.doc, after, by_face.body), node_world_shape(by_face.doc, after, by_face.body)).empty());
+  }
+  // The edge input says it takes faces (the agent schema and the panel's picking follow from it).
+  for (const auto& spec : feature_specs())
+    if (spec.kind == "fillet" || spec.kind == "chamfer") CHECK(spec.inputs.front().name == "edges" && spec.inputs.front().faces);
+  // A sphere's one face has no sharp edge (a seam and two poles): refused, naming the face.
+  Document sphere = Document::create();
+  feature_cmd(sphere, "sphere", {{"diameter", "20 mm"}});
+  const Scene s = resolve(sphere);
+  Ref r;
+  r.body = s.all_bodies().front();
+  r.kind = Ref::Kind::Face;
+  r.index = 0;
+  bool refused = false;
+  try {
+    feature_cmd(sphere, "fillet", {{"edges", json::array({make_ref(sphere, s, r)})}, {"radius", "1 mm"}});
+  } catch (const std::exception& e) {
+    refused = std::string(e.what()).find("no sharp edge") != std::string::npos;
+  }
+  CHECK(refused);
 }
 
 TEST(construction_sweep_loft_pipe) {
@@ -1911,6 +1994,63 @@ TEST(extrude_to_all_ends_at_the_last_body_in_the_way) {
   const double w = total_volume(doc);
   feature_cmd(doc, "extrude", {{"profiles", above}, {"extent", "all"}, {"operation", "cut"}, {"flip", true}});
   CHECK_NEAR(total_volume(doc), w - 9 * 10 - 9 * 5, 1e-4);
+}
+
+// A scan (a mesh body) and a point cloud in the document: an extent that measures the scene (to all, to face) used to ask
+// node_shape for every body, which refuses meshes and clouds, so the extrusion failed. They count for the reach (a tilted
+// plane beyond the solids but within the scan is reached) and stay out of the bodies to all goes through.
+TEST(extrude_extents_reach_through_meshes_and_point_clouds) {
+  const auto dir = std::filesystem::temp_directory_path() / ("opad-design-reach-" + new_uuid());
+  std::filesystem::create_directories(dir);
+  Document doc = Document::create();
+  const std::string box = feature_cmd(doc, "box", {{"length", "20 mm"}, {"width", "20 mm"}, {"height", "10 mm"}})["body_ids"][0];  // z 0..10
+  {
+    // A closed box mesh x 40..60, y 0..20, z 200..220, as a binary STL.
+    const double x0 = 40, y0 = 0, z0 = 200, x1 = 60, y1 = 20, z1 = 220;
+    const double c[8][3] = {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}};
+    const int tri[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+    std::string s(80, '\0');
+    auto put = [&](auto v) { s.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
+    put(uint32_t(12));
+    for (const auto& t : tri) {
+      for (int k = 0; k < 3; ++k) put(0.0f);
+      for (int v : t)
+        for (int k = 0; k < 3; ++k) put(float(c[v][k]));
+      put(uint16_t(0));
+    }
+    std::ofstream(dir / "scan.stl", std::ios::binary).write(s.data(), std::streamsize(s.size()));
+    // A small cloud beside the box.
+    std::ofstream(dir / "cloud.ply") << "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+                                        "-40 0 0\n-40 5 0\n-35 0 3\n-35 5 6\n";
+  }
+  ImportOptions o;
+  o.viewer = false;
+  import_file(doc, dir / "scan.stl", o);
+  import_file(doc, dir / "cloud.ply", o);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  {
+    const Scene s = resolve(doc);
+    int meshes = 0, clouds = 0;
+    for (const auto& id : s.all_bodies()) {
+      meshes += s.node(id)->representation == "mesh";
+      clouds += s.node(id)->representation == "points";
+    }
+    CHECK_EQ(meshes, 1);
+    CHECK_EQ(clouds, 1);
+  }
+  // To all from below the box: through the box alone (the scan above is not modelled on), ending at its top.
+  const json below = square_profile(doc, -5);
+  const Plan p = plan_ops(doc, {make_feature_op("extrude", "All", {{"profiles", below}, {"extent", "all"}, {"operation", "cut"}})});
+  CHECK_EQ(p.tools.size(), 1u);
+  CHECK_NEAR(top_of(*p.tools.at(0).shape), 10, 1e-4);
+  feature_cmd(doc, "extrude", {{"profiles", below}, {"extent", "all"}, {"operation", "cut"}});
+  CHECK_NEAR(volume_of_node(doc, resolve(doc), box), 4000 - 1000, 1e-4);
+  // To a tilted plane about z 150: past twice the solids' size, inside the scan's. The new body ends on the plane.
+  const json beside = square_profile(doc, 0, -30, -5, 10);  // x -30..-20, y -5..5
+  const json made = feature_cmd(doc, "extrude", {{"profiles", beside}, {"extent", "to_face"}, {"extent_face", json::array({json{{"origin", {0, 0, 150}}, {"normal", {0.1, 0, 1}}}})}, {"operation", "new"}});
+  const std::string body = made["body_ids"][0];
+  CHECK_NEAR(top_of(node_world_shape(doc, resolve(doc), body)), 153, 1e-3);  // at x = -30: 150 + 0.1 * 30
 }
 
 // To face as Fusion's To object: a curved face, extended past its edges unless Extend is off; an offset past or short of the

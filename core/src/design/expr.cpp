@@ -485,6 +485,16 @@ const ParamDef* ParamTable::find(const std::string& name) const {
   return it == m_index.end() ? nullptr : &m_defs[it->second];
 }
 
+void ParamTable::define(ParamDef def) {
+  m_cache.clear();
+  if (const auto it = m_index.find(def.name); it != m_index.end()) {
+    m_defs[it->second] = std::move(def);
+    return;
+  }
+  m_index[def.name] = m_defs.size();
+  m_defs.push_back(std::move(def));
+}
+
 Quantity ParamTable::eval(const std::string& expr, std::vector<std::string>& stack, const std::string* name, const Quantity* value) const {
   Parser p{*this, expr, stack, tokenize(expr)};
   p.bound = name;
@@ -504,7 +514,13 @@ Quantity ParamTable::eval(const std::string& expr) const {
 Quantity ParamTable::value_of(const std::string& name, std::vector<std::string>& stack) const {
   if (auto it = m_cache.find(name); it != m_cache.end()) return it->second;
   const ParamDef* d = find(name);
-  if (!d) throw Error("unknown parameter \"" + name + "\"");
+  if (!d) {
+    // d<N>: a sketch dimension's document-wide name (dimensions.hpp), when no parameter has it
+    const bool dimension = name.size() > 1 && name[0] == 'd' && name[1] >= '1' && name[1] <= '9' &&
+                           std::all_of(name.begin() + 1, name.end(), [](char c) { return c >= '0' && c <= '9'; });
+    throw Error(dimension ? "no sketch dimension is called " + name : "unknown parameter \"" + name + "\"");
+  }
+  if (!d->error.empty()) throw Error(d->error);
   if (std::find(stack.begin(), stack.end(), name) != stack.end()) throw Error("parameter \"" + name + "\" refers to itself");
   stack.push_back(name);
   Quantity v = eval(d->expr, stack);
@@ -592,6 +608,26 @@ std::string expr_rename(const std::string& expr, const std::string& from, const 
   for (const Token& t : tok) {
     if (t.kind != Token::Ident || t.text != from) continue;
     out += expr.substr(last, t.pos - last) + to;
+    last = t.end;
+  }
+  return out + expr.substr(last);
+}
+
+std::string expr_rename(const std::string& expr, const std::map<std::string, std::string>& renames) {
+  if (renames.empty()) return expr;
+  std::vector<Token> tok;
+  try {
+    tok = tokenize(expr);
+  } catch (const Error&) {
+    return expr;
+  }
+  std::string out;
+  size_t last = 0;
+  for (const Token& t : tok) {
+    if (t.kind != Token::Ident) continue;
+    const auto it = renames.find(t.text);
+    if (it == renames.end()) continue;
+    out += expr.substr(last, t.pos - last) + it->second;
     last = t.end;
   }
   return out + expr.substr(last);

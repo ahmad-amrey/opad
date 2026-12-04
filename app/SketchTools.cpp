@@ -1,4 +1,5 @@
 #include "opad/design/sketch_edit.hpp"
+#include "opad/design/dimensions.hpp"
 #include "opad/design/sketch_pattern.hpp"
 #include "opad/design/sketch_modify.hpp"
 // SketchEditor, the tools: what a click means for each of them, constraints, dimensions, fillet, trim, mirror.
@@ -21,6 +22,7 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QScopeGuard>
+#include <QLabel>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QSettings>
@@ -52,7 +54,7 @@ bool plainValue(const QString& text) {
 
 ParamTable paramTable(const opad::Scene& scene) {
   std::vector<ParamDef> defs;
-  for (const auto& p : scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+  defs = opad::design::scene_parameters(scene).defs();
   return ParamTable(defs,scene.units);
 }
 
@@ -540,10 +542,14 @@ bool SketchEditor::keepSweep(const Snap& s, int arc, int radius, double r) {
   const auto it = s.typed.find("sweep");
   if (!radius || it == s.typed.end() || !QSettings().value("sketch/input/addDimensions", true).toBool()) return false;
   const double turn = std::fabs(it->second.first);
-  QString expr = QStringLiteral("d%1 * %2 deg").arg(radius).arg(turn * 180 / M_PI, 0, 'g', 15);
+  opad::design::number_dimensions(m_sk, m_nextDim);  // the radius just added: its document-wide name is what the sweep names
+  const SkConstraint* held = m_sk.constraint(radius);
+  if (!held) return false;
+  const QString name = dimensionName(*held);
+  QString expr = QStringLiteral("%1 * %2 deg").arg(name).arg(turn * 180 / M_PI, 0, 'g', 15);
   if (!plainValue(it->second.second) && it->second.first > 0) try {
       const Quantity q = sketch_parameters(m_sk, paramTable(m_doc->scene)).eval(it->second.second.toStdString());
-      expr = QStringLiteral("d%1 * (%2)%3").arg(radius).arg(it->second.second, q.angle ? QString() : QStringLiteral(" * 1 deg"));
+      expr = QStringLiteral("%1 * (%2)%3").arg(name).arg(it->second.second, q.angle ? QString() : QStringLiteral(" * 1 deg"));
     } catch (const std::exception&) {  // evaluated when it was typed; kept as its value
     }
   m_sk.add_constraint(CT::ArcLength, {arc}, r * turn, expr.toStdString());
@@ -691,13 +697,16 @@ QString SketchEditor::option(const QString& key, const QString& fallback) const 
   return it != m_options.cend() ? *it : units::presetText(fallback);
 }
 
-QString SketchEditor::dimensionText(const SkConstraint& c) const {
+QString SketchEditor::dimensionName(const SkConstraint& c) { return QString::fromStdString(opad::design::dimension_name(c)); }  // the document-wide name
+
+bool SketchEditor::expressionDriven(const SkConstraint& c) { return !c.reference && !c.expr.empty() && !plainValue(QString::fromStdString(c.expr)); }
+
+QString SketchEditor::dimensionText(const SkConstraint& c, bool fx) const {
   // An offset's sign only says which side the kernel went: its label shows the distance.
   QString value = c.type == CT::Angle ? units::compact(units::Kind::Angle, c.value * 180.0 / M_PI) : units::compact(units::Kind::Length, c.type == CT::Offset ? std::fabs(c.value) : c.value);
   if (c.type == CT::Radius || c.type == CT::MajorRadius || c.type == CT::MinorRadius) value = "R" + value;
   if (c.type == CT::Diameter) value = QString::fromUtf8("Ø") + value;
-  const bool plain = plainValue(QString::fromStdString(c.expr));
-  if (!c.expr.empty() && !plain) value = QStringLiteral("fx: ") + value;
+  if (fx && expressionDriven(c)) value = QStringLiteral("fx: ") + value;
   if (c.reference) value = "(" + value + ")";
   return value;
 }
@@ -878,14 +887,20 @@ void SketchEditor::editDimension(int id, bool fresh) {
     m_dimEdit->setAttribute(Qt::WA_NativeWindow);  // over the OCCT window, like the drag handles' value box
     m_dimEdit->setAutoFillBackground(true);
     m_dimEdit->setAlignment(Qt::AlignCenter);
-    m_dimEdit->setToolTip(tr("Type a value or an expression · Enter applies · Esc keeps the measured value"));
-    connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; });
+    m_dimEdit->setToolTip(tr("Type a value or an expression · click another dimension to use its name · Enter applies · Esc keeps the measured value"));
+    connect(m_dimEdit, &QLineEdit::textEdited, this, [this](const QString& text) { m_options["expression"] = text; fitDimensionBox(); });
     connect(m_dimEdit, &QLineEdit::returnPressed, this, [this] { m_options["expression"] = m_dimEdit->text(); commitDimensionEdit(); });
+    // Its own name (d3) at the box's left, small and muted: what other values call the one being typed.
+    auto* name = new QLabel(m_dimEdit);
+    name->setObjectName("sketchDimensionName");
+    name->setAttribute(Qt::WA_TransparentForMouseEvents);
   }
   if (m_tool != "dimension") setTool("dimension");
 
   m_dimEditing = id;
   m_dimFresh = fresh;
+  m_dimSelStart = -1;  // the box selects its whole text below
+  m_dimSelLength = 0;
   const QString shown = !c->expr.empty() ? QString::fromStdString(c->expr) : c->type == CT::Angle ? units::editable(units::Kind::Angle, c->value * 180 / M_PI) : units::editable(units::Kind::Length, c->type == CT::Offset ? std::fabs(c->value) : c->value);
   m_dimEdit->setText(shown);
   m_dimShown = shown;
@@ -899,18 +914,58 @@ void SketchEditor::editDimension(int id, bool fresh) {
   m_dimEdit->setStyleSheet(QString("#sketchDimensionValue { background: %1; color: %2; border: 1px solid %3; border-radius: 4px; padding: 1px 6px; selection-background-color: %4; }")
                                .arg(theme::css(t.bg2), theme::css(t.fg), theme::css(t.sel), theme::css(t.selbg)));
   m_dimEdit->setFont(theme::ui(13));
-  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(shown + "    ") + 16, 90, 260));
-  m_dimEdit->adjustSize();
-  double lu, lv;
-  labelPosition(*c, lu, lv);
-  const QPoint at = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
-  m_dimEdit->move(std::clamp(at.x() - m_dimEdit->width() / 2, 0, std::max(0, m_viewport->width() - m_dimEdit->width())),
-                  std::clamp(at.y() - m_dimEdit->height() / 2, 0, std::max(0, m_viewport->height() - m_dimEdit->height())));
+  if (auto* name = m_dimEdit->findChild<QLabel*>("sketchDimensionName")) {
+    name->setText(dimensionName(*c));
+    name->setFont(theme::ui(11));
+    name->setStyleSheet(QString("color: %1; background: transparent;").arg(theme::css(t.fg3)));
+    name->adjustSize();
+    m_dimEdit->setTextMargins(name->width() + 2, 0, name->width() + 2, 0);  // both sides: the typed text stays centred
+  }
+  fitDimensionBox();
   m_dimEdit->show();
   m_dimEdit->raise();
   m_dimEdit->setFocus();
   m_dimEdit->selectAll();
   rebuild();
+}
+
+void SketchEditor::fitDimensionBox() {
+  const SkConstraint* c = m_dimEdit ? m_sk.constraint(m_dimEditing) : nullptr;
+  if (!c) return;
+  QLabel* name = m_dimEdit->findChild<QLabel*>("sketchDimensionName");
+  const int margins = m_dimEdit->textMargins().left() + m_dimEdit->textMargins().right();
+  m_dimEdit->setFixedWidth(std::clamp(m_dimEdit->fontMetrics().horizontalAdvance(m_dimEdit->text() + "    ") + 16 + margins, 90, 260 + margins));
+  m_dimEdit->adjustSize();
+  if (name) name->move(7, (m_dimEdit->height() - name->height()) / 2);
+  double lu, lv;
+  labelPosition(*c, lu, lv);
+  const QPoint at = m_viewport->widgetPoint(m_frame.to_world(lu, lv));
+  m_dimEdit->move(std::clamp(at.x() - m_dimEdit->width() / 2, 0, std::max(0, m_viewport->width() - m_dimEdit->width())),
+                  std::clamp(at.y() - m_dimEdit->height() / 2, 0, std::max(0, m_viewport->height() - m_dimEdit->height())));
+}
+
+bool SketchEditor::nameShown(int id) const {
+  return id && ((m_hover.kind == Hit::Dimension && m_hover.id == id) || std::find(m_sel.begin(), m_sel.end(), id) != m_sel.end());
+}
+
+bool SketchEditor::dimensionBoxOpen() const {
+  return m_dimEdit && m_dimEdit->isVisible() && m_dimEditing && std::any_of(m_sk.constraints.begin(), m_sk.constraints.end(), [this](const SkConstraint& c) { return c.id == m_dimEditing; });
+}
+
+void SketchEditor::insertDimensionName(int id) {
+  const SkConstraint* other = m_sk.constraint(id);
+  if (!dimensionBoxOpen() || !other || !other->is_dimension()) return;
+  m_dimEdit->setFocus();  // the press went to the view: the caret stays where it was
+  if (id == m_dimEditing) return;  // its own label is under the box
+  if (other->reference) return emit refused(tr("%1 is a reference dimension: it only measures, so it cannot drive another").arg(dimensionName(*other)));
+  const int size = int(m_dimEdit->text().size());
+  if (m_dimSelStart >= 0 && m_dimSelLength > 0 && m_dimSelStart + m_dimSelLength <= size) m_dimEdit->setSelection(m_dimSelStart, m_dimSelLength);
+  else m_dimEdit->setCursorPosition(std::clamp(m_dimCaret, 0, size));
+  m_dimEdit->insert(dimensionName(*other));  // over the selection: the measured value, selected as the box opened, is replaced
+  m_options["expression"] = m_dimEdit->text();
+  fitDimensionBox();
+  emit status(tr("%1 inserted · Enter applies").arg(dimensionName(*other)));
+  emit workflowChanged();
 }
 
 void SketchEditor::commitDimensionEdit() {
@@ -1402,19 +1457,17 @@ bool SketchEditor::dropTarget(int dragged, double u, double v, double& x, double
 // ---------------------------------------------------------------- mirror
 void SketchEditor::mirrorSelection(int axisLine) {
   std::vector<int> sources;for(int id:m_sel)if(id!=axisLine && m_sk.entity(id))sources.push_back(id);
-  const QString base=option("mirrorAxis","picked");
-  runSketchEdit(tr("Mirror"),[sources,axisLine,base](Sketch& sk) {
-    int axis=axisLine;
-    if(!axis) {const int a=sk.add_point(0,0,true),b=sk.add_point(base=="y"?0:1,base=="y"?1:0,true);axis=sk.add_line(a,b,true);sk.entity(axis)->fixed=true;}
-    const auto* line=sk.entity(axis);if(!line || line->type!=ET::Line)throw opad::Error("pick a mirror line");
-    const auto a=*sk.point(line->p[0]),b=*sk.point(line->p[1]);SketchTransform t;t.mirror=true;t.angle=2*std::atan2(b.y-a.y,b.x-a.x);t.cx=a.x;t.cy=a.y;
-    const auto copies=transform_entities(sk,sources,t,true);std::set<std::pair<int,int>> points;
-    for(size_t i=0;i<sources.size();++i) {const auto source=*sk.entity(sources[i]),copy=*sk.entity(copies[i]);
-      for(size_t k=0;k<source.p.size();++k)points.insert({source.p[k],copy.p[source.type==ET::Arc&&k>0?3-k:k]});
-      if(source.type==ET::Circle)sk.add_constraint(CT::Equal,{source.id,copy.id});
-    }
-    for(auto [a,b]:points)sk.add_constraint(CT::Symmetric,{a,b,axis});
-  });
+  // The X or Y axis (no line picked): a symmetric copy names a fixed construction line made along it.
+  SketchTransform t;t.angle=option("mirrorAxis","picked")=="y"?M_PI:0;
+  const MirrorResult result=mirrorResult();
+  runSketchEdit(tr("Mirror"),[sources,axisLine,t,result](Sketch& sk){mirror_entities(sk,sources,axisLine,t,result);});
+}
+
+// The mirror's outcome (the panel's Result): a symmetric copy (the default), a plain copy, or the curves flipped in place.
+// Remembered across sketches and sessions.
+MirrorResult SketchEditor::mirrorResult() const {
+  const QString id=option("mirrorResult",QSettings().value("sketch/mirrorResult","symmetric").toString());
+  return id=="copy"?MirrorResult::Copy:id=="flip"?MirrorResult::Flip:MirrorResult::Symmetric;
 }
 
 // ---------------------------------------------------------------- offset, project
@@ -1524,6 +1577,13 @@ std::vector<int> SketchEditor::offsetSideKey() {
 }
 
 bool SketchEditor::eventFilter(QObject* o, QEvent* e) {
+  // The value box loses the keyboard to the view as a dimension is clicked, and QLineEdit then drops its selection: what
+  // was selected (the measured value, as the box opened) or where the caret stood is kept for the name to go there.
+  if (m_dimEdit && o == m_dimEdit && e->type() == QEvent::FocusOut) {
+    m_dimSelStart = m_dimEdit->hasSelectedText() ? m_dimEdit->selectionStart() : -1;
+    m_dimSelLength = m_dimEdit->hasSelectedText() ? int(m_dimEdit->selectedText().size()) : 0;
+    m_dimCaret = m_dimEdit->cursorPosition();
+  }
   // Shift locks the pointer onto a guide (UI-19): its press and release wherever the view's keys go (seen as often as the
   // event travels up, hence the state); any other key while it is down, a value box's too, makes it no tap.
   if(m_active && (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease)) {

@@ -1,4 +1,5 @@
 #include "SketchEditor.hpp"
+#include "opad/design/dimensions.hpp"
 #include "SketchBackdrop.hpp"
 #include "Jobs.hpp"
 #include "opad/design/sketch_reference.hpp"
@@ -145,7 +146,7 @@ QSizeF SketchEditor::insertPicture() {
 bool SketchEditor::applyImageTool() {
   if(!m_tool.startsWith("image_")&&m_tool!="vector_import"&&m_tool!="vector_export"&&m_tool!="simplify")return false;
   try {
-    std::vector<ParamDef> defs;for(const auto& p:m_doc->scene.params)defs.push_back({p.id,p.name,p.expr,p.comment});const ParamTable params(defs,m_doc->scene.units);
+    std::vector<ParamDef> defs;defs = opad::design::scene_parameters(m_doc->scene, m_id).defs();const ParamTable params(defs,m_doc->scene.units);
     auto length=[&](const char* key,const char* fallback){return params.length(option(key,fallback).toStdString());};
     const int id=option("imageId",m_sk.images.empty()?"0":QString::number(m_sk.images.back().at("id").get<int>())).toInt();
     const QString file=option("imageFile");

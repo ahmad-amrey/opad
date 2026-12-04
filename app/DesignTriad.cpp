@@ -12,6 +12,7 @@
 #include <set>
 
 #include "DesignController.hpp"
+#include "opad/design/dimensions.hpp"
 #include "PrimitivePlacer.hpp"
 #include "DimensionHandle.hpp"
 #include "Theme.hpp"
@@ -50,7 +51,7 @@ bool DesignController::pulling() const { return (m_distanceHandle && m_distanceH
 double DesignController::inputValue(const QString& name, Dim dim, double fallback) const {
   try {
     std::vector<ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene).defs();
     return ParamTable(defs, m_doc->scene.units).as(dim, m_form->valueText(name).trimmed().toStdString());
   } catch (const std::exception&) {
     return fallback;

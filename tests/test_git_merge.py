@@ -310,6 +310,28 @@ with tempfile.TemporaryDirectory(prefix="opad-merge-") as folder:
     ours, theirs = version(comment), version(param)
     base_lines = base.decode("utf-8").split("\n")
     assert base_lines[5] == "#bodies" and json.loads(base_lines[4])["id"] == note  # the box feature, the note
+
+    # Sketch dimension numbers (d<N>, document-wide): both sides add a dimensioned sketch (d1, d2 on both). Ours keeps
+    # them; theirs' become d3, d4 and an edit after the merged log rewrites theirs' expressions that name them.
+    def rectangle(x, name):
+        corners = ((0, 0), (20, 0), (20, 10), (0, 10))
+        return {"name": name, "plane": {"base": "xy"}, "geometry": {
+            "points": [{"id": i + 1, "x": x + px, "y": py} for i, (px, py) in enumerate(corners)],
+            "entities": [{"id": 101 + i, "type": "line", "p": [i + 1, (i + 1) % 4 + 1]} for i in range(4)],
+            "constraints": [{"id": 201, "type": "horizontal", "refs": [101]}, {"id": 202, "type": "horizontal", "refs": [103]},
+                            {"id": 203, "type": "vertical", "refs": [102]}, {"id": 204, "type": "vertical", "refs": [104]},
+                            {"id": 205, "type": "fix", "refs": [1]}, {"id": 206, "type": "distance", "refs": [101], "value": 20},
+                            {"id": 207, "type": "distance", "refs": [102], "value": 10, "expr": "d1 / 2"}]}}
+
+    def dimensioned(x, name, use):
+        path = work / "version.opad"
+        path.write_bytes(base)
+        sketch = opad("sketch", path, **rectangle(x, name))["sketch_id"]
+        if use:
+            opad("feature", path, kind="extrude", inputs={"profiles": [{"sketch": sketch, "at": [x + 5, 5]}], "distance": "d2 / 2"})
+            opad("param", path, name="half", expr="d1 / 2")
+        return path.read_bytes()
+    dims_ours, dims_theirs = dimensioned(100, "Ours", False), dimensioned(200, "Theirs", True)
     cases = {  # name: base, ours, theirs, None (merges) or the reason ("*": any)
         "independent": (base, ours, theirs, None),
         "same field": (base, ours_edit, theirs_edit, f"concurrent changes to {note}/text; manual review required"),
@@ -369,6 +391,8 @@ with tempfile.TemporaryDirectory(prefix="opad-merge-") as folder:
         "line separators in names": (base, version(comment, text=lambda t: t + entry("x\ny\n", json.dumps({"name": "a" + SEPARATORS + "b"}, ensure_ascii=False))),
                                      version(edit("c" + SEPARATORS + "d")), None),
         "byte order mark": (base, b"\xef\xbb\xbf" + ours, theirs, "unsupported OPAD header"),
+        "dimension numbers": (base, dims_ours, dims_theirs, None),
+        "dimension numbers, theirs first": (base, dims_theirs, dims_ours, None),
     }
     results, folders = {}, {}
     for index, (name, (b, o, t, expected)) in enumerate(cases.items()):
@@ -392,12 +416,25 @@ with tempfile.TemporaryDirectory(prefix="opad-merge-") as folder:
     assert opad("info", folders["new bodies on both sides"] / "cli" / "ours")["body_entries"] == 3
     assert ("a" + SEPARATORS + "b").encode() in results["line separators in names"]
     assert opad("tree", folders["line separators in names"] / "cli" / "ours") is not None
+    for case, (mine, yours) in (("dimension numbers", ("Ours", "Theirs")), ("dimension numbers, theirs first", ("Theirs", "Ours"))):
+        merged_path = folders[case] / "cli" / "ours"
+        sketches = {sk["name"]: sk["id"] for sk in opad("context", merged_path, section="sketches")["items"]}
+        details = {sk: opad("sketch_details", merged_path, sketch=sketches[sk], section="constraints")["items"] for sk in sketches}
+        names = {sk: sorted(c["name"] for c in items if "name" in c) for sk, items in details.items()}
+        assert names[mine] == ["d1", "d2"] and names[yours] == ["d3", "d4"], (case, names)
+        own = "d3" if yours == "Theirs" else "d1"  # Theirs' sketch height names its own width
+        assert f"{own} / 2" in [c.get("expr") for c in details["Theirs"]], (case, details["Theirs"])
+        extrude = next(f for f in opad("features", merged_path) if f.get("kind") == "extrude")
+        assert extrude["inputs"]["distance"] == ("d4 / 2" if yours == "Theirs" else "d2 / 2") and not extrude.get("error"), (case, extrude)
+        half = next(p for p in opad("context", merged_path, section="parameters")["items"] if p["name"] == "half")
+        assert half["expr"] == f"{own} / 2" and abs(half["value"] - 10) < 1e-9, (case, half)
+        assert opad("info", merged_path)["unresolved"] == 0, case
     for name in drivers:  # usage: three files and the optional name, nothing else
         assert subprocess.run(drivers[name] + ["only", "two"], capture_output=True).returncode == 1
 
     # Mutated files: whatever the reference makes of them, the C++ driver makes of them too.
     rng = random.Random(60)
-    sources = [cases[name][:3] for name in ("independent", "new bodies on both sides", "line separators in names")]
+    sources = [cases[name][:3] for name in ("independent", "new bodies on both sides", "line separators in names", "dimension numbers")]
     alphabet = '{}[]",:\\# \nx09'
     rounds = 80
     for round in range(rounds):

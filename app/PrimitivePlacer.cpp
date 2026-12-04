@@ -1,4 +1,5 @@
 #include "PrimitivePlacer.hpp"
+#include "opad/design/dimensions.hpp"
 
 #include <AIS_Shape.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -272,7 +273,7 @@ double PrimitivePlacer::value(const QString& key, double fallback) const { retur
 double PrimitivePlacer::parsed(const QString& text, double fallback) const {
   try {
     std::vector<opad::design::ParamDef> defs;
-    for (const auto& p : m_doc->scene.params) defs.push_back({p.id, p.name, p.expr, p.comment});
+    defs = opad::design::scene_parameters(m_doc->scene).defs();
     return opad::design::ParamTable(defs, m_doc->scene.units).length(text.trimmed().toStdString());
   } catch (const std::exception&) {
     return fallback;

@@ -458,6 +458,7 @@ json Sketch::to_json() const {
     json o = {{"id", c.id}, {"type", SkConstraint::type_name(c.type)}, {"refs", c.refs}};
     if(!c.anchors.empty())o["anchors"]=c.anchors;
     if (c.is_dimension()) {
+      if (c.num > 0) o["num"] = c.num;
       o["value"] = c.value;
       if (c.reference) o["reference"] = true;
       if (c.is_signed) o["signed"] = true;
@@ -544,6 +545,7 @@ Sketch Sketch::from_json(const json& j) {
       c.refs = o.at("refs").get<std::vector<int>>();
       c.anchors=o.value("anchors",std::vector<int>{});
       if (c.is_dimension()) {
+        c.num = std::max(0, o.value("num", 0));
         c.value = o.at("value").get<double>();
         c.reference = o.value("reference", false);
         c.is_signed = o.value("signed", false);
