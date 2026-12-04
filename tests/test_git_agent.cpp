@@ -19,6 +19,7 @@
 #include "check.hpp"
 #include "opad/core.hpp"
 #include "opad/live.hpp"
+#include "opad/repo_readme.hpp"
 
 using opad::json;
 
@@ -134,6 +135,7 @@ void defaults() {
   setPref("git/protectCommits", true);
   setPref("git/protectMerges", true);
   setPref("git/protectPushes", false);
+  setPref("git/readme", false);  // the file lists below are exact; readme_kept_through_merges turns it on
 }
 }  // namespace
 
@@ -620,6 +622,63 @@ TEST(init_ignore_and_linked_files) {
   CHECK(!after.contains("later.opad") && after.contains("# linked by user.opad\n!/export.step\n!/part.step\n"));
   setPref("git/initialBranch", "main");
   std::printf("git_init's .gitignore groups, linked files kept tracked by git_commit, exports left out PASS\n");
+}
+
+// README.md (setting git/readme): made with the first commit, its picture kept tracked though the .gitignore leaves *.png
+// out; two branches that both changed the design and the user's text merge with no conflict on README.md or the picture,
+// and the merge's commit carries both drawn again from the merged document.
+TEST(readme_kept_through_merges) {
+  defaults();
+  setPref("git/readme", true);
+  setPref("git/initialBranch", "work");
+  auto read = [](const QString& path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+  };
+  auto write = [](const QString& path, const QString& text) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) throw check::Failure("cannot write " + path.toStdString());
+    f.write(text.toUtf8());
+  };
+  const QString repo = root() + "/readme/Gearbox", doc = repo + "/model.opad", readme = repo + "/README.md";
+  QDir().mkpath(repo);
+  mcp().call("new", {{"doc", s(doc)}});
+  box(doc, 0);
+  const json first = mcp().call("git_init", {{"repo", s(repo)}, {"paths", {"model.opad"}}});
+  std::set<std::string> files;
+  for (const auto& f : first["commit"]["files"]) files.insert(f.get<std::string>());
+  if (!(files.count("README.md") && files.count(".opad/previews/model.png") && files.count("model.opad")))
+    throw check::Failure("the first commit carries README.md and the picture: " + first.dump());
+  QString text = read(readme);
+  CHECK(text.startsWith("# Gearbox\n") && text.contains("## model.opad\n") && text.contains("![model.opad](.opad/previews/model.png)"));
+  CHECK(read(repo + "/.gitignore").contains("*.png") && read(repo + "/.gitignore").contains("!/.opad/previews/model.png"));
+  CHECK(read(repo + "/.gitattributes").contains("/README.md merge=opad") && read(repo + "/.gitattributes").contains("/.opad/previews/** -text -diff merge=opad"));
+  const QByteArray picture = gitIn(repo, {"show", "HEAD:.opad/previews/model.png"});
+  // The user's own line at the top; nothing about the design changed: README.md alone goes in.
+  write(readme, "Intro by hand.\n\n" + text);
+  json c = mcp().call("git_commit", {{"repo", s(repo)}, {"message", "Intro"}, {"all", true}});
+  CHECK(c["files"].size() == 1 && c["files"][0]["path"] == "README.md");
+  // Theirs: another box and a line of the user's at the end. Ours: a third box. Both draw a new picture.
+  mcp().call("git_branch_create", {{"repo", s(repo)}, {"name", "theirs"}});
+  box(doc, 20);
+  write(readme, read(readme) + "\nNotes by hand.\n");
+  mcp().call("git_commit", {{"repo", s(repo)}, {"message", "Right box"}, {"all", true}});
+  CHECK(gitIn(repo, {"show", "HEAD:.opad/previews/model.png"}) != picture);
+  mcp().call("git_switch", {{"repo", s(repo)}, {"branch", "work"}});
+  box(doc, 40);
+  mcp().call("git_commit", {{"repo", s(repo)}, {"message", "Left box"}, {"all", true}});
+  const json m = mcp().call("git_merge", {{"repo", s(repo)}, {"source", "theirs"}});
+  if (!(m["state"] == "merged" && m["fast_forward"] == false && m.contains("readme")))
+    throw check::Failure("the merge goes through, README.md drawn again: " + m.dump());
+  CHECK(ops(doc, "feature") == 3);
+  text = read(readme);
+  CHECK(text.startsWith("Intro by hand.\n\n# Gearbox\n") && text.contains("\nNotes by hand.\n") && !text.contains("<<<<<<<"));
+  if (!text.contains("3 bodies")) throw check::Failure("the merged block counts the merged bodies: " + text.toStdString());
+  CHECK(opad::readme::blocks_in(text.toStdString()).size() == 1);
+  CHECK(QString::fromUtf8(gitIn(repo, {"log", "-1", "--format=%P"})).trimmed().split(' ').size() == 2);  // in the merge's own commit
+  CHECK(mcp().call("git_status", {{"repo", s(repo)}})["clean"] == true);
+  setPref("git/initialBranch", "main");
+  std::printf("README.md made with the first commit, its picture tracked, merged with the user's text and drawn again in the merge commit PASS\n");
 }
 
 int main(int argc, char** argv) {

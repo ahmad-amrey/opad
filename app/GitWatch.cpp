@@ -45,6 +45,7 @@
 
 #include "Banner.hpp"
 #include "Icons.hpp"
+#include "GitAgent.hpp"
 #include "Jobs.hpp"
 #include "OwnFolder.hpp"
 #include "Theme.hpp"
@@ -655,12 +656,24 @@ void GitWatch::runSetUp(const QString& folder, const git::SetupOptions& o) {
   auto done = std::make_shared<QStringList>();
   const git::Context c = context();
   const git::Install in = git::Install::here();
+  const QString document = m_file;  // its README block and picture are written now, committed with its first commit
   ++m_busy;
-  m_jobs->async(tr("Setting up the repository"), [done, c, folder, in, o](Progress p) {
+  m_jobs->async(tr("Setting up the repository"), [done, c, folder, in, o, document](Progress p) {
     git::RunOptions ro;
     ro.cancelled = [p] { return p.cancelled(); };
     ro.progress = [p](const QString& phase, int percent) { p.setPhase(phase, percent); };
     *done = git::setUp(c, folder, in, o, ro);
+    if (document.isEmpty() || !QFileInfo(document).isFile()) return;
+    git::Context here = c;
+    here.dir = folder;
+    const git::Result top = git::run(here, {"rev-parse", "--show-toplevel"});
+    const QString root = top.ok() ? QString::fromUtf8(top.out).trimmed() : folder;
+    const QString rel = QDir(root).relativeFilePath(QFileInfo(document).absoluteFilePath());
+    if (rel.startsWith(QLatin1String(".."))) return;
+    p.setPhase(tr("Writing README.md"), -1);
+    QStringList notes;
+    if (!gitagent::refreshReadme(here, root, {rel}, false, &notes, ro.cancelled).isEmpty()) *done << tr("README.md: the document's name, a preview picture and what it holds.");
+    for (const QString& n : notes) *done << tr("README.md: %1").arg(n);
   }, [self = QPointer<GitWatch>(this), done, folder](bool ok, const QString& error) {
     if (!self) return;
     --self->m_busy;

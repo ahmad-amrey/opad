@@ -576,12 +576,16 @@ QString attributesText(const QString& existing, bool lfs) {
   QStringList out;
   for (const QString& line : lines) {
     const QString pattern = line.trimmed().section(space, 0, 0);
-    if (pattern == "*.opad" || line == kAttributesNote) continue;  // ours: written again below, last (later lines win)
+    if (pattern == "*.opad" || pattern == "/README.md" || pattern == "/.opad/previews/**" || line == kAttributesNote)
+      continue;  // ours: written again below, last (later lines win)
     assets = assets || pattern == "assets/**";
     out << line;
   }
   if (lfs && !assets) out << QStringLiteral("assets/** filter=lfs diff=lfs merge=lfs -text");
   out << kAttributesNote << QStringLiteral("*.opad text eol=lf merge=opad diff=opad") + (lfs || assets ? " -filter" : "");
+  // README.md and its preview pictures (opad/repo_readme.hpp) go through the same driver: OPAD's blocks never conflict, a
+  // picture keeps ours, and the merge's commit writes both again.
+  out << QStringLiteral("/README.md merge=opad") << QStringLiteral("/.opad/previews/** -text -diff merge=opad");
   return out.join('\n') + '\n';
 }
 
@@ -908,6 +912,12 @@ bool updateTracked(const QString& top, const QString& docRel, const QStringList&
     const QString rel = QDir::cleanPath(root.relativeFilePath(QDir::fromNativeSeparators(file)));
     if (!rel.startsWith(QLatin1String("..")) && !QDir::isAbsolutePath(rel)) rels << rel;
   }
+  // The document's README picture (opad::readme::preview_path: .opad/previews/<path without .opad>.png) goes with it: a
+  // *.png the images group ignores.
+  QString picture = QStringLiteral(".opad/previews/") + docRel;
+  if (picture.endsWith(QLatin1String(".opad"), Qt::CaseInsensitive)) picture.chop(5);
+  picture += QStringLiteral(".png");
+  if (QFileInfo::exists(root.filePath(picture)) && !rels.contains(picture)) rels << picture;
   const QString path = root.filePath(QStringLiteral(".gitignore")), existing = readFile(path);
   QString text = keepTracked(existing, docRel, rels);
   for (const QString& other : trackedDocuments(text))  // a document renamed, moved or deleted since: its section goes

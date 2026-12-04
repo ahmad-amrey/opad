@@ -300,6 +300,15 @@ via `opad::linked_files`, the .gitignore staged along when it had no other chang
 asset, renames would drop out, other git clients refuse to add it). A file inside an ignored *folder* cannot be re-included
 (git's rule). Issue revision adds its PDF with `-f` only when OPAD's block ignores it (`opadRuleAt`). `git_init` `ignore`:
 false or group ids. `ctest -R git-ignore` (matcher checked against git check-ignore), benches git, own-folder-linked(-keep), issue. `QMainWindow::separator:vertical` is the *upright* bar (named after its shape).
+README.md (`core/src/repo_readme.cpp`, `opad/repo_readme.hpp`; app `gitagent::refreshReadme`/`readmeAfterMerge`): one marked
+block per document (`<!-- >>> OPAD: <rel> (<uuid>) -->` ... `<<<`, renames followed by uuid, the user's text kept), picture
+`.opad/previews/<rel>.png` (800x500 `render_scene`; tEXt `opad-preview`: inputs digest = not drawn again, 64x40 luminance
+fingerprint = `looks_different` or the old blob kept), kept tracked by `updateTracked`'s `!/` line. Written by Set up
+repository, every app/agent commit (`git/readme`, template `git/readmeTemplate`, the Commit dialog's editable text =
+`write_readme`) and, amended into the merge commit, after a merge. Merges: `.gitattributes` `/README.md merge=opad` and
+`/.opad/previews/** -text -diff merge=opad` (added to older OPAD attributes at the next README write); `merge_driver` takes
+them by %P (`readme::merge_readme`: blocks never conflict, the user's text merges when one side changed it; a picture keeps
+ours). Other front ends preview with `Options::dry_run`/`base`. `ctest -R "repo-readme|git-agent"`.
 
 UI check without driving the desktop (the user works on it, see memory): `OPAD_BENCH_UISHOT=<png>` with
 `--bench-select` saves `MainWindow::grab()` (widgets only, the native viewport is blank); `OPAD_BENCH_WORKSPACE=1`

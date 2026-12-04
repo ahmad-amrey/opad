@@ -766,5 +766,22 @@
  "Changes OPAD's block in the folder's .gitignore (%1 added, %2 taken away); its own lines stay as they are.": "يغيّر كتلة OPAD في الملف .gitignore الخاص بالمجلد (يُضاف %1 ويُحذف %2)؛ وتبقى أسطره كما هي.",
  "Add a .gitignore (recommended)": "إضافة الملف .gitignore (مستحسن)",
  "Add OPAD's lines to the folder's .gitignore (recommended)": "إضافة أسطر OPAD إلى الملف .gitignore الخاص بالمجلد (مستحسن)",
- "Keeping linked files tracked": "إبقاء الملفات المرتبطة متتبَّعة"
+ "Keeping linked files tracked": "إبقاء الملفات المرتبطة متتبَّعة",
+ "Writing README.md": "كتابة README.md",
+ "README.md: the document's name, a preview picture and what it holds.": "README.md: اسم المستند وصورة معاينة له وما يحتويه.",
+ "README.md: %1": "README.md: %1",
+ "README layout": "تخطيط README",
+ "README layout…": "تخطيط README…",
+ "How each design's block in README.md is laid out, in Markdown. OPAD fills in the fields in braces at each commit; a line whose fields are empty is left out.": "كيف يُرتَّب قسم كل تصميم في README.md، بصيغة Markdown. يملأ OPAD الحقول التي بين الأقواس المعقوصة عند كل إيداع، ويُحذف السطر الذي تكون حقوله فارغة.",
+ "Fields: {name} file name, {picture} preview picture, {about} title and description, {summary} bodies, size and counts, {features} features by kind, {bodies} table of bodies, {linked} linked files, {size}, {title}, {description}, {path}, {picture_path}.": "الحقول: {name} اسم الملف، {picture} صورة المعاينة، {about} العنوان والوصف، {summary} الأجسام والحجم والأعداد، {features} الميزات حسب النوع، {bodies} جدول الأجسام، {linked} الملفات المرتبطة، {size}، {title}، {description}، {path}، {picture_path}.",
+ "Keep a README.md with a preview picture of each design": "الاحتفاظ بملف README.md فيه صورة معاينة لكل تصميم",
+ "Written when a repository is set up and at each commit of a design: its name, a picture redrawn only when the design looks different, and what it holds. Your own text outside OPAD's blocks stays as it is.": "يُكتب عند إعداد المستودع وعند كل إيداع لتصميم: اسمه، وصورة لا تُعاد رسمها إلا إذا تغيّر شكل التصميم، وما يحتويه. يبقى نصك خارج أقسام OPAD كما هو.",
+ "Edit README.md before committing": "تحرير README.md قبل الإيداع",
+ "Reading README.md…": "قراءة README.md…",
+ "OPAD rewrites its own blocks at the next commit that changes the design; text outside them stays. The layout of the blocks is in Preferences > Version control.": "يعيد OPAD كتابة أقسامه في الإيداع التالي الذي يغيّر التصميم، ويبقى النص خارجها. تخطيط الأقسام في التفضيلات > التحكم في الإصدارات.",
+ "Reading README.md": "قراءة README.md",
+ "README.md is empty.": "الملف README.md فارغ.",
+ "Could not read README.md: %1": "تعذّرت قراءة README.md: %1",
+ "Updating README.md": "تحديث README.md",
+ "README.md": "README.md"
 }

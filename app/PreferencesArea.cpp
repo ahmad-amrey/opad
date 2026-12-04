@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFrame>
@@ -17,11 +19,13 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QVBoxLayout>
 
 #include "AgentBridge.hpp"
 #include "AppDocument.hpp"
@@ -42,8 +46,51 @@
 #include "Units.hpp"
 #include "Viewport.hpp"
 #include "opad/commands.hpp"
+#include "opad/repo_readme.hpp"
 
 OPAD_ICON_TABLE(preferences, {"agent", R"(<rect x="5" y="7" width="14" height="11" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9.5 15h5"/>)"});
+
+namespace {
+// The layout of OPAD's README.md blocks (setting git/readmeTemplate, opad::readme::fill_template): Markdown with {fields}.
+// Saved only when it differs from the default, so a later OPAD's better default reaches those who never changed it.
+void editReadmeTemplate(QWidget* window) {
+  auto* d = new QDialog(window);
+  d->setObjectName("readmeTemplate");
+  d->setAttribute(Qt::WA_DeleteOnClose);
+  d->setWindowTitle(QObject::tr("README layout"));
+  d->setMinimumSize(560, 460);
+  auto* col = new QVBoxLayout(d);
+  auto* about = new QLabel(QObject::tr("How each design's block in README.md is laid out, in Markdown. OPAD fills in the fields in braces at each commit; "
+                                       "a line whose fields are empty is left out."), d);
+  about->setWordWrap(true);
+  col->addWidget(about);
+  auto* editor = new QPlainTextEdit(d);
+  editor->setObjectName("template");
+  editor->setPlainText(gitagent::readmeTemplate());
+  col->addWidget(editor, 1);
+  auto* fields = new QLabel(QObject::tr("Fields: {name} file name, {picture} preview picture, {about} title and description, {summary} bodies, size and counts, "
+                                        "{features} features by kind, {bodies} table of bodies, {linked} linked files, {size}, {title}, {description}, {path}, "
+                                        "{picture_path}."), d);
+  fields->setObjectName("secondary");
+  fields->setWordWrap(true);
+  fields->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  col->addWidget(fields);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, d);
+  auto* reset = buttons->addButton(QObject::tr("Default"), QDialogButtonBox::ResetRole);
+  reset->setObjectName("readmeTemplateDefault");
+  QObject::connect(reset, &QPushButton::clicked, d, [editor] { editor->setPlainText(QString::fromStdString(opad::readme::default_template())); });
+  QObject::connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, d, [d, editor] {
+    const QString text = editor->toPlainText();
+    QSettings s;
+    if (text.trimmed().isEmpty() || text == QString::fromStdString(opad::readme::default_template())) s.remove(gitagent::kReadmeTemplateKey);
+    else s.setValue(gitagent::kReadmeTemplateKey, text);
+    d->accept();
+  });
+  col->addWidget(buttons);
+  d->open();
+}
+}  // namespace
 
 
 class PreferencesArea : public AreaController {
@@ -382,6 +429,9 @@ class PreferencesArea : public AreaController {
     form.note(tr("Then register the driver as the README's Git section shows (git config merge.opad.driver ...)."));
     form.section(tr("New repositories"));
     form.text(gitagent::kInitialBranchKey, tr("Initial branch"), QStringLiteral("main"));
+    form.check(gitagent::kReadmeKey, tr("Keep a README.md with a preview picture of each design"), true);
+    form.note(tr("Written when a repository is set up and at each commit of a design: its name, a picture redrawn only when the design looks different, and what it holds. Your own text outside OPAD's blocks stays as it is."));
+    form.button(tr("README layout…"), [this] { editReadmeTemplate(services().window()); }, gitagent::kReadmeTemplateKey);
     // Branch protection (GitAgent.hpp): AI agents' git tools are refused, the Version control panel asks you first.
     form.section(tr("Branch protection"), tr("Protected branches keep AI agents' changes off them: an agent's git tools are refused there and the agent is told to work on a branch "
                                               "of its own. The Version control panel asks you before doing the same. Force pushes, resets and other destructive operations are "

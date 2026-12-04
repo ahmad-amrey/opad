@@ -276,13 +276,16 @@ TEST(attributes_and_ignore_are_idempotent) {
   CHECK(lfs.indexOf("assets/** filter=lfs") >= 0 && lfs.indexOf("assets/**") < lfs.indexOf("*.opad text eol=lf merge=opad diff=opad -filter"));
   // The README's older line is replaced, other lines stay, CRLF goes; without LFS the .opad line needs no -filter.
   const QString old = git::attributesText("*.png binary\r\n*.opad text eol=lf merge=opad\r\n", false);
-  CHECK(old.startsWith("*.png binary\n") && old.endsWith("*.opad text eol=lf merge=opad diff=opad\n") && !old.contains('\r'));
+  CHECK(old.startsWith("*.png binary\n") && old.contains("\n*.opad text eol=lf merge=opad diff=opad\n") && !old.contains('\r'));
+  // README.md and its pictures merge through the same driver (opad/repo_readme.hpp), written once, last.
+  CHECK(old.endsWith("*.opad text eol=lf merge=opad diff=opad\n/README.md merge=opad\n/.opad/previews/** -text -diff merge=opad\n"));
+  CHECK_EQ(git::attributesText(old, false), old);
   CHECK_EQ(old.count("*.opad"), 1);
   CHECK(!old.contains("assets/**"));
   // A user's own LFS line for assets/ is kept, and OPAD documents in it are still kept out of LFS.
   const QString theirs = git::attributesText("assets/** filter=lfs diff=lfs merge=lfs -text\n", false);
   CHECK_EQ(theirs.count("assets/**"), 1);
-  CHECK(theirs.endsWith("*.opad text eol=lf merge=opad diff=opad -filter\n"));
+  CHECK(theirs.contains("\n*.opad text eol=lf merge=opad diff=opad -filter\n"));
 
   const QString ignore = git::ignoreText("build/\n");
   CHECK(ignore.startsWith("build/\n\n# >>> OPAD") && ignore.contains("*.opad.tmp\n") && ignore.contains("opad-data/\n"));

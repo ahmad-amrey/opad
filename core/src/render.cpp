@@ -729,6 +729,20 @@ Image render_scene(const Document& doc, const Scene& scene, const RenderOptions&
     items.push_back(e);
     items.back().id = id++;
   }
+  if (receipt) {  // the drawn bodies' world box (their meshes and points: within the tolerance), as sizes are told
+    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    auto add = [&](const Mat4& world, const std::vector<float>& xyz) {
+      for (size_t k = 0; k + 2 < xyz.size(); k += 3) {
+        const Vec3 p = world.apply(Vec3{xyz[k], xyz[k + 1], xyz[k + 2]});
+        for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+      }
+    };
+    for (const auto& it : items) {
+      if (it.mesh) add(it.world, it.mesh->positions);
+      add(it.world, it.points);
+    }
+    if (lo[0] <= hi[0]) (*receipt)["bounds_mm"] = {{lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}};
+  }
   Image img = render_items(items, opt, receipt);
   if (heights.is_object() && heights.contains("range_mm")) {
     draw_legend(img, "HEIGHT", heights["range_mm"][0].get<double>(), heights["range_mm"][1].get<double>(), "mm");
@@ -892,7 +906,9 @@ void chunk(std::string& out, const char* type, const std::string& data) {
 
 }  // namespace
 
-std::string encode_png(const Image& img) {
+std::string encode_png(const Image& img) { return encode_png(img, {}); }
+
+std::string encode_png(const Image& img, const std::vector<std::pair<std::string, std::string>>& text) {
   std::string out = "\x89PNG\r\n\x1a\n";
   std::string ihdr;
   auto be32 = [&](std::string& s, uint32_t v) { for (int k = 3; k >= 0; --k) s.push_back(static_cast<char>((v >> (k * 8)) & 0xff)); };
@@ -900,6 +916,7 @@ std::string encode_png(const Image& img) {
   be32(ihdr, static_cast<uint32_t>(img.height));
   ihdr += std::string("\x08\x02\x00\x00\x00", 5);
   chunk(out, "IHDR", ihdr);
+  for (const auto& [keyword, value] : text) chunk(out, "tEXt", keyword + std::string(1, '\0') + value);  // Latin-1, before the data
   std::string raw;
   raw.reserve(static_cast<size_t>(img.height) * (img.width * 3 + 1));
   for (int y = 0; y < img.height; ++y) {
