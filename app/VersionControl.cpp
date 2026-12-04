@@ -36,6 +36,7 @@
 #include "DesignController.hpp"
 #include "KeyText.hpp"
 #include "DiskSync.hpp"
+#include "DocSizeArea.hpp"
 #include "GitAgent.hpp"
 #include "GitWatch.hpp"
 #include "I18n.hpp"
@@ -572,6 +573,8 @@ void VersionControl::commit() {
   run->setToolTip(keys::joined(keys::fixedCaps("ctrlEnter")));  // the dialog's own key, named for the platform
   buttons->addButton(run, QDialogButtonBox::AcceptRole);
   col->addWidget(buttons);
+  docsizeui::addCommitCheck(d, col, col->indexOf(files) + 1, files, run, doc, rel, m_git->context(), r.top, m_services.jobs(),  // GitHub's 100 MB
+                            [this] { if (QAction* size = m_services.action("file.size")) size->trigger(); });
   auto valid = [files, message, run] {
     bool any = false;
     for (int i = 0; i < files->count(); ++i) any = any || files->item(i)->checkState() == Qt::Checked;

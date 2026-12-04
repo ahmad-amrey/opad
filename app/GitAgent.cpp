@@ -12,6 +12,7 @@
 #include <set>
 
 #include "AppData.hpp"
+#include "CommitSize.hpp"
 #include "Git.hpp"
 #include "OwnFolder.hpp"
 #include "opad/commands.hpp"
@@ -724,7 +725,20 @@ json commit(const json& args, const Call& call) {
     if (d.ok()) refuse("nothing_to_commit", all ? QStringLiteral("Nothing to commit: every file is as committed.") : QStringLiteral("Nothing to commit: the named files are as committed."));
     if (d.code != 1) gitFailed(d);
   }
-  if (call.progress) call.progress(QStringLiteral("Writing the commit"));
+  // GitHub refuses files over 100 MB, and history holding one is not undone by agents: refused unless allow_large.
+  const QList<commitsize::File> large = commitsize::staged(r.c, r.top, all ? QStringList() : rels, o);
+  json sizeWarnings = json::array();
+  QStringList over, said;
+  for (const auto& f : large) {
+    sizeWarnings.push_back(commitsize::toJson(f));
+    if (!f.over()) continue;
+    over << f.path;
+    said << commitsize::sentence(f);
+  }
+  if (!over.isEmpty() && !args.value("allow_large", false)) {
+    git::run(r.c, QStringList{"--literal-pathspecs"} + (r.unborn() ? QStringList{"rm", "--cached", "-q", "--"} : QStringList{"reset", "-q", "--"}) + over, o);
+    refuse("file_too_large", said.join(' ') + " Not committed (unstaged again): run size on the document and ask the user to reduce it (File > File size), or pass allow_large=true to commit anyway.", "size");
+  }
   git::RunOptions write = o;
   write.input = message.toUtf8();
   if (r.merging || all) must(r, {"commit", "-q", "-F", "-"}, write);
@@ -744,8 +758,10 @@ json commit(const json& args, const Call& call) {
     }
     files.push_back(f);
   }
-  return {{"state", "committed"}, {"hash", str(r.status.oid)}, {"short", str(r.status.oid.left(7))}, {"branch", str(r.branch())},
-          {"subject", str(message.section('\n', 0, 0))}, {"files", files}, {"ahead", r.status.ahead}};
+  json out = {{"state", "committed"}, {"hash", str(r.status.oid)}, {"short", str(r.status.oid.left(7))}, {"branch", str(r.branch())},
+              {"subject", str(message.section('\n', 0, 0))}, {"files", files}, {"ahead", r.status.ahead}};
+  if (!sizeWarnings.empty()) out["size_warnings"] = sizeWarnings;
+  return out;
 }
 
 json merge(const json& args, const Call& call) {
