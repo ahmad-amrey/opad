@@ -457,6 +457,10 @@ kernel calls on shapes the caller owns (skipped frames leak, no OPAD lock may be
 are guarded; `OPAD_NO_KERNEL_GUARD=1` turns it off (`ctest -R fillet-fault` then crashes: the stand-in faults).
 `blend_one_by_one` carries the waiting edges by contour membership, images, then position (`carry_edges`): `IsDeleted`
 says yes for edges a fillet only rebuilt. `ctest -R "kernel-guard|fillet"`.
+MinGW trap: `setjmp` passes `__builtin_frame_address(0)`, so GCC sets the frame pointer before the register saves and
+writes xmm6-15's unwind offsets from RSP while Windows reads them from the frame register; a longjmp's unwind read past
+a thread's stack top (some guards at a thread's start aborted, 1 in 15 CI runs). The guard's handlers use
+`OPAD_HANDLER_SETJMP` (`_setjmp(label, <rsp at the call>)`, its own helper: UCRT64 headers lack `mingw_getsp`); check a setjmp function's `.seh_setframe` with `g++ -S`.
 
 ## Mesh to solid (`core/src/meshsolid/`, `core/src/design/mesh_solid.cpp`, `app/MeshSolidWizard.cpp`)
 
@@ -908,6 +912,26 @@ other"). DiskSync's `plan_merge` still refuses (as undo past a save). Resolving 
 flag: `updateDirty()` compares op ids + body count with the snapshot `markSaved()` took at load/save, so
 undoing back to the saved state clears the asterisk. Depth: setting `edit/undoDepth` (Settings > Undo
 history…, default 50). The bench logs `bench: undo/redo:` with the dirty transitions.
+
+## File size (`core/src/doc_size.cpp`, `opad/doc_size.hpp`, app `DocSizeArea.cpp`, `CommitSize.*`)
+
+A body entry stays in the store once added: deleting an import for good (`remove_ops`: undo needs the entry), an undone or
+cancelled read, and every result an edit's regeneration replaced ride along until cleaned (a 1.15M-point scan deleted from
+the timeline kept a design at 142 MB; cleaned: 2.8 MB). `docsize::analyze` gives each entry a state: live
+(`Document::live_body_keys()`, gc's set), deleted (only `live_body_keys(true)`, the log as if no delete op: Restore needs it),
+superseded (some op's raw record names it, the effective log does not; roll-back reads the effective log too), unreferenced
+(no op names it), linked (external, 0 bytes); sizes are serialize()'s (`Document::op_text`, `entry_bytes`; total ==
+serialize().size()), `estimate` sums per op/entry without reading BREP. Optimizing takes unreferenced + superseded entries
+(deleted only when asked); the op log is never touched. Commands `size` (live too) and `optimize` (file-level: excluded live).
+App: File > File size… / Design > Version (`file.size`, panel "docsize"): measured with `readAsync`, Clean up planned again
+on a worker and committed by `AppDocument::commitBodyCleanup` (one undo step: `Step::bodies` = `Document::take_bodies`,
+undo `put_bodies` back where they stood, so save after undo is byte-identical; dirty through `m_storeEdits`). The undo
+stack is LIFO, so steps below a clean-up (a removal whose ops come back) find their entries again. Commit checks: GitHub
+refuses files over 100 MiB (`kHostLimit`), a word from 50 MiB (`kWarnLimit`, pushWarnings' threshold); LFS-filtered files
+never count. Commit dialog: `docsizeui::addCommitCheck` (work-tree sizes on a quiet job, the unsaved document by
+`estimate`; "Reduce file size…" opens the panel, over the limit the button reads Commit anyway). Agents' git_commit:
+`commitsize::staged` after `git add` (index blob sizes): over 100 MB refused `file_too_large` and unstaged again unless
+`allow_large`, from 50 MB `size_warnings` (an .opad says what optimize saves). `ctest -R doc-size`, gui case docsize.
 
 ## Variants: comparing files without a shared history (`core/src/variants.cpp`, `opad/variants.hpp`)
 

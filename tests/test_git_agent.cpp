@@ -239,6 +239,34 @@ TEST(status_commit_and_protection) {
   std::printf("status, branches, commits refused on main and allowed off it or with the preference off PASS\n");
 }
 
+// GitHub refuses files over 100 MB: git_commit refuses one (unstaged again) unless allow_large, and warns from 50 MB.
+TEST(commit_refuses_files_over_100_mb) {
+  defaults();
+  setPref("git/protectCommits", false);
+  const QString repo = repository("sizes");
+  auto write = [&](const QString& name, qint64 mib) {
+    QFile f(repo + "/" + name);
+    CHECK(f.open(QIODevice::WriteOnly));
+    const QByteArray block(1 << 20, 'x');
+    for (qint64 i = 0; i < mib; ++i) f.write(block);
+  };
+  write("scan.bin", 101);
+  write("half.bin", 51);
+  const json no = mcp().refused("git_commit", {{"repo", s(repo)}, {"message", "big"}, {"all", true}}, "file_too_large");
+  CHECK(no["message"].get<std::string>().find("scan.bin") != std::string::npos && no["next"] == "size");
+  json st = mcp().call("git_status", {{"repo", s(repo)}});
+  bool staged = false;
+  for (const auto& p : st["staged"]) staged = staged || p.value("path", "") == "scan.bin";
+  CHECK(!staged);  // unstaged again: nothing of it in the history
+  CHECK(mcp().call("git_log", {{"repo", s(repo)}}).value("commits", json::array()).empty());
+  json c = mcp().call("git_commit", {{"repo", s(repo)}, {"message", "half"}, {"paths", {"half.bin", "model.opad"}}});
+  CHECK(c["state"] == "committed" && c["size_warnings"].size() == 1 && c["size_warnings"][0]["path"] == "half.bin" && c["size_warnings"][0]["over_limit"] == false);
+  c = mcp().call("git_commit", {{"repo", s(repo)}, {"message", "big anyway"}, {"paths", {"scan.bin"}}, {"allow_large", true}});
+  CHECK(c["state"] == "committed" && c["size_warnings"][0]["over_limit"] == true);
+  defaults();
+  std::printf("files over 100 MB refused unless allowed, over 50 MB warned PASS\n");
+}
+
 TEST(merge_protection_and_driver) {
   defaults();
   const QString repo = repository("merges"), doc = repo + "/model.opad";

@@ -47,6 +47,32 @@ struct Guard {
   KernelFault fault;
 };
 
+// setjmp for an OCCT handler's label. MinGW's macro passes __builtin_frame_address(0) as the frame longjmp unwinds to,
+// which makes GCC set the frame pointer first thing in the prologue, before the register saves; GCC then writes the
+// xmm6-15 saves' unwind offsets from RSP, while Windows reads them from the frame register. Every unwind that asks this
+// frame where it is (a longjmp to it does, to find its target) read 0x2c0 bytes above it: past the top of the stack on
+// a thread that calls the guard near its start (CI's guard_is_per_thread: an access violation in RtlVirtualUnwind2,
+// no handler left, OCCT aborted), and a C++ exception passing through gave the caller wrong xmm6-15. The stack pointer
+// at the call (the frame of a function without a frame pointer; what mingw_getsp gives, which newer mingw-w64 headers no
+// longer declare) leaves the prologue to GCC's usual layout.
+#if defined(__MINGW32__) && defined(__x86_64__) && !defined(__clang__)
+extern "C" void* opad_stack_at_call();
+asm(R"(
+  .text
+  .globl opad_stack_at_call
+  .def opad_stack_at_call; .scl 2; .type 32; .endef
+  .seh_proc opad_stack_at_call
+opad_stack_at_call:
+  .seh_endprologue
+  leaq 8(%rsp), %rax
+  ret
+  .seh_endproc
+)");
+#define OPAD_HANDLER_SETJMP(label) _setjmp((label), opad_stack_at_call())
+#else
+#define OPAD_HANDLER_SETJMP(label) setjmp(label)
+#endif
+
 // Raises the fault at the nearest OCCT handler. Returns only when Jump throws instead (no conversion), never here.
 void raise_in_kernel(const KernelFault& fault) {
   const std::string what = fault.text();
@@ -62,7 +88,7 @@ void raise_in_kernel(const KernelFault& fault) {
 // Whether this OCCT converts: a Jump inside a handler of our own lands in it (it longjmps) or throws.
 bool probe_jumps() {
   Standard_ErrorHandler handler;
-  if (setjmp(handler.Label())) {
+  if (OPAD_HANDLER_SETJMP(handler.Label())) {
     handler.Catches(STANDARD_TYPE(Standard_Failure));
     return true;
   }
@@ -218,7 +244,7 @@ bool run_kernel_guarded(void (*fn)(void*), void* arg, KernelFault& fault) {
   // Where a fault lands when the kernel has no OCC_CATCH_SIGNALS of its own nearer: the macro spelled out, but taking
   // the failure here instead of raising it again (and not empty when OCCT's CMake package leaves OCC_CONVERT_SIGNALS out).
   Standard_ErrorHandler handler;
-  if (setjmp(handler.Label())) {
+  if (OPAD_HANDLER_SETJMP(handler.Label())) {
     handler.Catches(STANDARD_TYPE(Standard_Failure));  // taken: its destructor must not pass the failure on
     *out = self->fault;
     return false;

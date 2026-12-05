@@ -3802,6 +3802,14 @@
    "details": "Select the bodies (or start and pick them), then click the face that should touch the bed: on a mesh the flat around the clicked triangle is fitted. It is an Align step, the face put onto the XY plane; press {fixed:enter} to keep it. Drop to bed then only moves the body down.",
    "keywords": ["place on face", "orient for printing", "face down", "bed", "build plate", "rotate to flat"],
    "requires": "Open or create a document first."
+  },
+  {
+   "id": "file.size",
+   "title": "File size",
+   "summary": "Shows what makes the document's file big, entry by entry, and cleans out what nothing uses.",
+   "details": "Every stored body is listed biggest first with the step that uses it: in use, an earlier result a later change replaced, kept only for a deleted step, or no longer used at all, such as a scan whose import was deleted. Clean up removes the unused entries and the earlier results as one step that Undo takes back; the op log is not touched. GitHub refuses files over 100 MB, so Commit warns about bigger files and offers this panel. A big scan is better linked than stored.",
+   "keywords": ["size", "big", "100 MB", "GitHub", "shrink", "clean up", "optimize", "reduce"],
+   "requires": "Open a document first."
   }
  ]
 }

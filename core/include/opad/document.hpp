@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -65,6 +66,12 @@ struct RemovedOp {
   bool persisted = false;  // it was in the file read or last saved
 };
 
+// A body entry taken out of the store (Document::take_bodies) and where it stood.
+struct RemovedBody {
+  size_t index = 0;  // its place in the store before anything was taken
+  BodyEntry entry;
+};
+
 struct ShapeCache;  // opaque; defined in geometry.cpp
 std::shared_ptr<ShapeCache> make_shape_cache();
 
@@ -89,6 +96,10 @@ class Document {
   bool indexed() const { return source_ != nullptr; }
 
   std::string serialize() const;
+  // An op's text as serialize() writes it: the persisted text, else the record made from its data (no trailing newline).
+  static std::string op_text(const Op& op);
+  // A body entry's lines as serialize() writes them, in bytes: its "#body" line and its BREP (0 for a linked asset's).
+  static size_t entry_bytes(const BodyEntry& entry);
   void save();                                     // to `path`
   void save_as(const std::filesystem::path& path);
 
@@ -121,6 +132,15 @@ class Document {
 
   // Removes body entries that no live (non-tombstoned) op references. Returns removed keys.
   std::vector<std::string> gc();
+  // The body keys gc keeps: those the effective log's imports, feature results and sheet records name (and an issued
+  // revision's log, and any key an op of a newer build mentions). `tombstoned_too`: as if no delete op had been made (the
+  // bodies a Restore would need again).
+  std::set<std::string> live_body_keys(bool tombstoned_too = false) const;
+  // Takes the entries `keys` names out of the store and returns them with their places (BREP text moved, not copied);
+  // unknown keys are skipped. put_bodies puts such a list back where it was (undo: the store's order, so a save after undo
+  // writes the file as before); keys the store holds already are skipped.
+  std::vector<RemovedBody> take_bodies(const std::vector<std::string>& keys);
+  void put_bodies(std::vector<RemovedBody> removed);
 
   // Undo support: removes every op after the first `count` (returning them, persisted text intact) and puts
   // them back. A restored op serialises byte-identically, so undo + redo + save leaves the file unchanged.

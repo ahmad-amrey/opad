@@ -138,7 +138,7 @@ void MainWindow::ribbonTable(RibbonLayout& layout) {
   // versions compared.
   layout.addTab("design", "design.version", tr("Version"));
   group("design.version", "versions", tr("Versions"),
-        {{"vcs.panel"}, {"vcs.commit"}, {"vcs.history", S}, {"vcs.branches", S}, {"vcs.newBranch", S}, {"file.recover", S}});
+        {{"vcs.panel"}, {"vcs.commit"}, {"vcs.history", S}, {"vcs.branches", S}, {"vcs.newBranch", S}, {"file.recover", S}, {"file.size", S}});
   group("design.version", "remote", tr("Remote"), {{"vcs.pull", S}, {"vcs.push", S}, {"vcs.fetch", S}});
   group("design.version", "compare", tr("Compare"), {{"vcs.compare", L, {"vcs.unsavedChanges", "vcs.compareFile", "vcs.compareFiles"}}, {"vcs.resolve", S}});
   layout.addTab("design", "design.view", tr("View"));
