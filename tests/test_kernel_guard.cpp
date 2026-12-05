@@ -74,6 +74,19 @@ TEST(guard_is_per_thread) {
   CHECK_EQ(fine.load(), 20);
 }
 
+// A guard called right at a thread's start sits near the top of its stack: the jump to it must unwind there too (MinGW:
+// the handler's setjmp frame once had unwind data that read past the stack's top, so some of these threads aborted).
+TEST(a_guard_at_a_threads_start_takes_its_fault) {
+  int faulted = 0;
+  for (int i = 0; i < 200; ++i) {
+    std::thread t([&] {
+      if (!kernel_guarded([] { return fault_now(&g_null); })) ++faulted;
+    });
+    t.join();
+  }
+  CHECK_EQ(faulted, 200);
+}
+
 // A fault inside the kernel's own try block (OCC_CATCH_SIGNALS spelled out, as OCCT compiles it) comes out there as a
 // Standard_Failure, the way the fillet's ChFi3d_Builder::Compute takes it; the guard itself sees a value.
 int kernel_like_call() {
