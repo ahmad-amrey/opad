@@ -1282,5 +1282,15 @@
  "The panel says what is wrong with it": "تذكر اللوحة ما فيها من عيوب",
  "{fixed:enter}: welded, turned outward and closed": "{fixed:enter}: تُلحم وتُوجَّه إلى الخارج وتُغلق",
  "Select the mesh and choose how far: a percent, a count or a tolerance": "حدّد الشبكة واختر المقدار: نسبة مئوية أو عدد أو تفاوت",
- "{fixed:enter}: fewer triangles, the same shape": "{fixed:enter}: مثلثات أقل والشكل نفسه"
+ "{fixed:enter}: fewer triangles, the same shape": "{fixed:enter}: مثلثات أقل والشكل نفسه",
+ "File size": "حجم الملف",
+ "Clean up": "تنظيف",
+ "Point cloud: unused": "سحابة نقاط: غير مستخدمة",
+ "In use": "مستخدم",
+ "Unused entries": "مدخلات غير مستخدمة",
+ "Earlier results replaced by later changes": "نتائج سابقة استبدلتها تغييرات لاحقة",
+ "Removed 65 body entries: the file will be 2.7 MB once saved.": "أُزيل 65 مدخل جسم: سيصبح الملف 2.7 MB بعد الحفظ.",
+ "The biggest entries first, with what uses them": "الأكبر أولًا، مع ما يستخدمه",
+ "Clean up takes out what nothing uses": "يزيل «تنظيف» ما لا يستخدمه شيء",
+ "Save to shrink the file; Undo puts it all back": "احفظ ليصغر الملف؛ و«تراجع» يعيد كل شيء"
 }

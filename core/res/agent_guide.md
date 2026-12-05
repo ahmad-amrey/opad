@@ -423,6 +423,11 @@ sections; `guide_section: "<id>"` returns one, `"all"` the whole guide.
   Files a document links (a linked STEP, image or drawing) stay tracked whatever their type: `git_commit` and
   `git_init` with `paths` keep a `!/<path>` line for each in OPAD's block and stage the `.gitignore` with them (unless it
   had other changes), so an export is ignored and an asset is not. Do not edit those blocks by hand.
+- File size: GitHub refuses any file over 100 MB. `git_commit` refuses a staged file over that (`file_too_large`,
+  unstaged again) unless `allow_large`, and from 50 MB lists `size_warnings`. `size` tells what makes an `.opad` big,
+  entry by entry: a scan whose import was deleted, or results later changes replaced, stay in the body store until
+  cleaned. Cleaning is the user's: File > File size in OPAD (one undoable step), or `optimize` on a closed file
+  (headless). A big scan is better linked (`import` with `link`).
 - `git_commit` stages exactly `paths` (or everything with `all`); it refuses an empty commit. `git_switch`,
   `git_merge` and `git_pull` refuse uncommitted changes rather than carry or discard them: commit first.
 - Merges of `.opad` files go through OPAD's record-aware driver. Preview first (`preview: true`): it lists what

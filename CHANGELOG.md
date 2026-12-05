@@ -15,6 +15,13 @@ as a commit log.
   your own text outside OPAD's part of the file is kept. Expand *Edit README.md before committing* in the Commit dialog
   to change the text first; Preferences > Version control turns it off or changes its layout (*README layout…*).
   Merging two branches never stops on the README or the picture: the merge's commit draws them again.
+- **See what makes a design file big, and shrink it.** *File size…* (File menu, or Design > Version) shows
+  where the bytes go: the bodies in use, those of deleted or replaced steps that the file still keeps, and the rest.
+  *Clean up* drops what nothing uses any more, in one step you can undo. A 136 MB design whose scan had been deleted
+  went down to 2.7 MB with the model unchanged.
+- **No more commits GitHub will refuse.** The Commit dialog warns when a file is over 50 MB and stops at 100 MB,
+  GitHub's limit, with *Reduce file size…* to clean it up first (or *Commit anyway*). AI assistants' commits are
+  refused over the limit too.
 
 ## [0.11.0] - 2026-11-27
 

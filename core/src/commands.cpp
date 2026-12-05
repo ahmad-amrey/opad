@@ -13,6 +13,7 @@
 #include "opad/cache.hpp"
 #include "opad/canvas.hpp"
 #include "opad/diff.hpp"
+#include "opad/doc_size.hpp"
 #include "opad/explode.hpp"
 #include "opad/inspect.hpp"
 #include "opad/mesh.hpp"
@@ -744,6 +745,21 @@ void register_builtins() {
     j["removed"] = need(d).gc();
     return j;
   });
+
+  reg("size", "What makes the .opad big: bytes per op type and op, per body entry with its step and state (live, deleted, superseded, unreferenced, linked), what optimize saves, suggestions.",
+      {{"doc", "path"}, {"limit", "int - rows each, biggest first (default 20, 0 = all)"}}, false,
+      [](Document* d, const json& a) { return docsize::to_json(docsize::analyze(need(d)), a.value("limit", 20)); });
+
+  reg("optimize", "Shrink the .opad file: remove body-store entries nothing uses (unreferenced: a deleted import's scan, undone or cancelled reads) and earlier results later changes replaced (superseded). The op log is not touched. deleted=true also drops the bodies of deleted steps (Restore then cannot bring them back). dry_run reports only. Says what each kind saves.",
+      {{"doc", "path"}, {"unreferenced", "bool - default true"}, {"superseded", "bool - default true"}, {"deleted", "bool - default false"},
+       {"dry_run", "bool - report what would go, change nothing"}},
+      true, [](Document* d, const json& a) {
+        docsize::Options o;
+        o.unreferenced = a.value("unreferenced", true);
+        o.superseded = a.value("superseded", true);
+        o.deleted = a.value("deleted", false);
+        return docsize::optimize(need(d), o, a.value("dry_run", false));
+      });
 
   reg("mesh", "Tessellated geometry of bodies in world coordinates (for plugins and tools)",
       {{"doc", "path"}, {"select", "array|csv"}, {"tolerance", "number"}}, false, [](Document* d, const json& a) {
