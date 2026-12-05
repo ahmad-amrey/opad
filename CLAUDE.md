@@ -460,7 +460,7 @@ says yes for edges a fillet only rebuilt. `ctest -R "kernel-guard|fillet"`.
 MinGW trap: `setjmp` passes `__builtin_frame_address(0)`, so GCC sets the frame pointer before the register saves and
 writes xmm6-15's unwind offsets from RSP while Windows reads them from the frame register; a longjmp's unwind read past
 a thread's stack top (some guards at a thread's start aborted, 1 in 15 CI runs). The guard's handlers use
-`OPAD_HANDLER_SETJMP` (`_setjmp(label, mingw_getsp())`); check a setjmp function's `.seh_setframe` with `g++ -S`.
+`OPAD_HANDLER_SETJMP` (`_setjmp(label, <rsp at the call>)`, its own helper: UCRT64 headers lack `mingw_getsp`); check a setjmp function's `.seh_setframe` with `g++ -S`.
 
 ## Mesh to solid (`core/src/meshsolid/`, `core/src/design/mesh_solid.cpp`, `app/MeshSolidWizard.cpp`)
 

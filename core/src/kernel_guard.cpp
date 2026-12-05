@@ -52,10 +52,23 @@ struct Guard {
 // xmm6-15 saves' unwind offsets from RSP, while Windows reads them from the frame register. Every unwind that asks this
 // frame where it is (a longjmp to it does, to find its target) read 0x2c0 bytes above it: past the top of the stack on
 // a thread that calls the guard near its start (CI's guard_is_per_thread: an access violation in RtlVirtualUnwind2,
-// no handler left, OCCT aborted), and a C++ exception passing through gave the caller wrong xmm6-15. mingw_getsp()
-// (the stack pointer at the call: the frame without a frame pointer) leaves the prologue to GCC's usual layout.
+// no handler left, OCCT aborted), and a C++ exception passing through gave the caller wrong xmm6-15. The stack pointer
+// at the call (the frame of a function without a frame pointer; what mingw_getsp gives, which newer mingw-w64 headers no
+// longer declare) leaves the prologue to GCC's usual layout.
 #if defined(__MINGW32__) && defined(__x86_64__) && !defined(__clang__)
-#define OPAD_HANDLER_SETJMP(label) _setjmp((label), mingw_getsp())
+extern "C" void* opad_stack_at_call();
+asm(R"(
+  .text
+  .globl opad_stack_at_call
+  .def opad_stack_at_call; .scl 2; .type 32; .endef
+  .seh_proc opad_stack_at_call
+opad_stack_at_call:
+  .seh_endprologue
+  leaq 8(%rsp), %rax
+  ret
+  .seh_endproc
+)");
+#define OPAD_HANDLER_SETJMP(label) _setjmp((label), opad_stack_at_call())
 #else
 #define OPAD_HANDLER_SETJMP(label) setjmp(label)
 #endif
