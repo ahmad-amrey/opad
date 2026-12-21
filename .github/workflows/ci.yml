@@ -352,7 +352,7 @@ jobs:
           submodules: true  # third_party/libredwg (DWG); not its own nested submodules
       # The runner's MSYS2 in C:\msys64, where the presets expect it. UCRT64, not MINGW64: MSYS2 is retiring MINGW64 and
       # ships the static Qt only for UCRT64 and CLANG64 now (presets windows-static-ucrt64 / windows-single-ucrt64).
-      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: UCRT64
           release: false
@@ -998,7 +998,7 @@ jobs:
         with:
           submodules: true
       - if: steps.unpacked.outcome != 'success'
-        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: UCRT64
           release: false
